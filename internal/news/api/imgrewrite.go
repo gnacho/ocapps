@@ -14,19 +14,19 @@ import (
 var imgSrcRe = regexp.MustCompile(`src="(https?://[^"]+)"`)
 
 // linkHygiene reads the link hygiene level of the requesting user. Empty or on
-// error means tracking, which is the default and has no false positives.
+// error means clean, which is the default.
 func (s *Server) linkHygiene(r *http.Request) privacy.Level {
 	u := user(r)
 	if u == nil {
-		return privacy.LevelTracking
+		return privacy.LevelClean
 	}
 	v, err := s.store.GetUserSetting(u.ID, "link_hygiene")
 	if err != nil {
-		return privacy.LevelTracking
+		return privacy.LevelClean
 	}
 	lvl, ok := privacy.ValidLevel(v)
 	if !ok {
-		return privacy.LevelTracking
+		return privacy.LevelClean
 	}
 	return lvl
 }
@@ -37,21 +37,22 @@ func (s *Server) linkHygiene(r *http.Request) privacy.Level {
 func (s *Server) ownerLinkHygiene(feedID int64) privacy.Level {
 	f, err := s.store.GetFeedByID(feedID)
 	if err != nil || f == nil {
-		return privacy.LevelTracking
+		return privacy.LevelClean
 	}
 	v, err := s.store.GetUserSetting(f.UserID, "link_hygiene")
 	if err != nil {
-		return privacy.LevelTracking
+		return privacy.LevelClean
 	}
 	lvl, ok := privacy.ValidLevel(v)
 	if !ok {
-		return privacy.LevelTracking
+		return privacy.LevelClean
 	}
 	return lvl
 }
 
 // rewriteBody prepares an article body for the client: link hygiene first (the
-// href no longer carry tracking or intermediaries) and then the image proxy,
+// href no longer carry tracking, affiliate tags or intermediaries) and then
+// the image proxy,
 // in that order because cleaning href does not touch src.
 func (s *Server) rewriteBody(body string, level privacy.Level) string {
 	return s.rewriteImages(privacy.CleanLinks(body, level))
@@ -81,10 +82,14 @@ func (s *Server) rewriteImages(body string) string {
 }
 
 // rewriteAll applies the proxy to all the items of a response: bodies
-// (images and embedded media) and audio/video/image enclosures.
+// (images and embedded media), the item URL (same hygiene level as the links
+// in the body) and audio/video/image enclosures.
 func (s *Server) rewriteAll(items []store.Item, level privacy.Level) {
 	for i := range items {
 		items[i].Body = s.rewriteBody(items[i].Body, level)
+		if items[i].URL != "" {
+			items[i].URL = privacy.CleanHref(items[i].URL, level)
+		}
 		if items[i].EnclosureLink != nil && items[i].EnclosureMime != nil {
 			m := *items[i].EnclosureMime
 			if s.mediaMime(m) && strings.HasPrefix(*items[i].EnclosureLink, "http") {

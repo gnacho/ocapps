@@ -13,26 +13,24 @@ type Level string
 const (
 	// LevelOff leaves links the way the site wrote them.
 	LevelOff Level = "off"
-	// LevelTracking strips tracking parameters. It is the default: the same
-	// list already applied to the item URL, with no heuristics.
-	LevelTracking Level = "tracking"
-	// LevelAggressive also unwraps intermediaries (shorteners and publisher
-	// redirectors). Opt-in because it can be wrong on a legitimate URL that
-	// happens to carry a destination parameter.
+	// LevelClean strips tracking and affiliate parameters and unwraps the
+	// intermediaries whose destination travels in the URL itself (shorteners
+	// and publisher redirectors). It is the default: the reader does not
+	// forward the site campaign identifier or the commission tag.
+	LevelClean Level = "clean"
+	// LevelTracking and LevelAggressive are the names used by earlier
+	// versions. Both are still accepted and mean the same as LevelClean.
+	LevelTracking   Level = "tracking"
 	LevelAggressive Level = "aggressive"
 )
 
-// ValidLevel normalizes and validates a level. Empty means tracking (default).
+// ValidLevel normalizes and validates a level. Empty means clean (default).
 func ValidLevel(l string) (Level, bool) {
 	switch Level(strings.ToLower(strings.TrimSpace(l))) {
-	case "":
-		return LevelTracking, true
+	case "", LevelClean, LevelTracking, LevelAggressive:
+		return LevelClean, true
 	case LevelOff:
 		return LevelOff, true
-	case LevelTracking:
-		return LevelTracking, true
-	case LevelAggressive:
-		return LevelAggressive, true
 	}
 	return "", false
 }
@@ -139,17 +137,16 @@ func Unwrap(raw string) (string, bool) {
 	return "", false
 }
 
-// CleanHref applies the chosen level to one href: strips tracking and, at the
-// aggressive level, unwraps the intermediary and cleans its destination too.
+// CleanHref applies the chosen level to one href: strips tracking and
+// affiliate parameters and, when the link is an intermediary, leaves its
+// destination clean too.
 func CleanHref(raw string, level Level) string {
 	if level == LevelOff {
 		return raw
 	}
-	clean := StripParams(raw)
-	if level == LevelAggressive {
-		if dest, ok := Unwrap(clean); ok {
-			clean = StripParams(dest)
-		}
+	clean := StripAffiliate(StripParams(raw))
+	if dest, ok := Unwrap(clean); ok {
+		clean = StripAffiliate(StripParams(dest))
 	}
 	return clean
 }
