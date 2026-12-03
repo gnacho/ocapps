@@ -169,8 +169,8 @@ var messages = map[string]map[Lang]string{
 		EN: "invalid ntfy topic (letters, numbers, dashes and underscores, max 64)",
 	},
 	"invalid_link_hygiene": {
-		ES: "higiene de enlaces inválida (off, tracking o aggressive)",
-		EN: "invalid link hygiene (off, tracking or aggressive)",
+		ES: "higiene de enlaces inválida (off o clean)",
+		EN: "invalid link hygiene (off or clean)",
 	},
 	"invalid_selector": {
 		ES: "selector CSS no válido",

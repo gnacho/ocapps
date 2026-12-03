@@ -160,7 +160,7 @@ type userSettings struct {
 	ReaderFont      string `json:"readerFont"`      // default|serif|sans|mono
 	ReaderFontSize  string `json:"readerFontSize"`  // px, empty = 15
 	NtfyTopic       string `json:"ntfyTopic"`       // user ntfy topic, empty = global/off
-	LinkHygiene     string `json:"linkHygiene"`     // off|tracking|aggressive, empty = tracking
+	LinkHygiene     string `json:"linkHygiene"`     // off|clean, empty = clean
 }
 
 func (s *Server) mySettings(w http.ResponseWriter, r *http.Request) {
@@ -184,8 +184,12 @@ func (s *Server) mySettings(w http.ResponseWriter, r *http.Request) {
 	if fontSize == "" {
 		fontSize = "15"
 	}
-	if hygiene == "" {
-		hygiene = string(privacy.LevelTracking)
+	// normalized to the canonical level: the older values (tracking,
+	// aggressive) read as clean and the client only knows two options.
+	if lvl, ok := privacy.ValidLevel(hygiene); ok {
+		hygiene = string(lvl)
+	} else {
+		hygiene = string(privacy.LevelClean)
 	}
 	writeJSON(w, http.StatusOK, userSettings{theme, width, interval, font, fontSize, ntfy, hygiene})
 }
@@ -281,7 +285,7 @@ func (s *Server) updateMySettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		stored := string(v)
-		if v == privacy.LevelTracking {
+		if v == privacy.LevelClean {
 			stored = "" // the default is not stored
 		}
 		if err := s.store.SetUserSetting(u.ID, "link_hygiene", stored); err != nil {
