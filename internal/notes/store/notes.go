@@ -7,14 +7,15 @@ import (
 )
 
 type Note struct {
-	ID       int64  `json:"id"`
-	Etag     string `json:"etag"`
-	Readonly bool   `json:"readonly"`
-	Modified int64  `json:"modified"`
-	Title    string `json:"title"`
-	Category string `json:"category"`
-	Content  string `json:"content"`
-	Favorite bool   `json:"favorite"`
+	ID        int64  `json:"id"`
+	Etag      string `json:"etag"`
+	Readonly  bool   `json:"readonly"`
+	Modified  int64  `json:"modified"`
+	Title     string `json:"title"`
+	Category  string `json:"category"`
+	Content   string `json:"content"`
+	Favorite  bool   `json:"favorite"`
+	DeletedAt int64  `json:"deletedAt,omitempty"`
 }
 
 type Store struct {
@@ -53,13 +54,13 @@ func (s *Store) CreateNote(user, title, content, category string, modified int64
 
 func (s *Store) GetNote(user string, id int64) (*Note, error) {
 	row := s.db.QueryRow(
-		`SELECT id, etag, modified, title, category, content, favorite FROM notes WHERE id=? AND user=?`, id, user,
+		`SELECT id, etag, modified, title, category, content, favorite, deleted_at FROM notes WHERE id=? AND user=? AND deleted_at=0`, id, user,
 	)
 	return scanNote(row)
 }
 
 func (s *Store) ListNotes(user string, category string, exclude []string, limit int, pruneBefore int64) ([]Note, error) {
-	query := `SELECT id, etag, modified, title, category, content, favorite FROM notes WHERE user=?`
+	query := `SELECT id, etag, modified, title, category, content, favorite, deleted_at FROM notes WHERE user=? AND deleted_at=0`
 	args := []interface{}{user}
 
 	if category != "" {
@@ -112,7 +113,7 @@ func (s *Store) UpdateNote(user string, id int64, title *string, content *string
 		if *favorite {
 			favInt = 1
 		}
-		if _, err := s.db.Exec(`UPDATE notes SET favorite=? WHERE id=? AND user=?`, favInt, id, user); err != nil {
+		if _, err := s.db.Exec(`UPDATE notes SET favorite=? WHERE id=? AND user=? AND deleted_at=0`, favInt, id, user); err != nil {
 			return nil, err
 		}
 		existing.Favorite = *favorite
@@ -121,7 +122,7 @@ func (s *Store) UpdateNote(user string, id int64, title *string, content *string
 	existing.Etag = newEtag
 
 	_, err = s.db.Exec(
-		`UPDATE notes SET title=?, content=?, category=?, modified=?, etag=? WHERE id=? AND user=?`,
+		`UPDATE notes SET title=?, content=?, category=?, modified=?, etag=? WHERE id=? AND user=? AND deleted_at=0`,
 		existing.Title, existing.Content, existing.Category, existing.Modified, existing.Etag, id, user,
 	)
 	if err != nil {
@@ -131,8 +132,13 @@ func (s *Store) UpdateNote(user string, id int64, title *string, content *string
 	return existing, nil
 }
 
+// DeleteNote moves a note to the trash. The row and its attachments stay until
+// the note is restored or purged, so a mistaken delete can be undone.
 func (s *Store) DeleteNote(user string, id int64) error {
-	res, err := s.db.Exec(`DELETE FROM notes WHERE id=? AND user=?`, id, user)
+	res, err := s.db.Exec(
+		`UPDATE notes SET deleted_at=? WHERE id=? AND user=? AND deleted_at=0`,
+		time.Now().Unix(), id, user,
+	)
 	if err != nil {
 		return err
 	}
@@ -146,6 +152,106 @@ func (s *Store) DeleteNote(user string, id int64) error {
 	return nil
 }
 
+// ListTrash returns the trashed notes of a user, most recently deleted first.
+func (s *Store) ListTrash(user string) ([]Note, error) {
+	rows, err := s.db.Query(
+		`SELECT id, etag, modified, title, category, content, favorite, deleted_at FROM notes WHERE user=? AND deleted_at>0 ORDER BY deleted_at DESC`,
+		user,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var notes []Note
+	for rows.Next() {
+		n, err := scanNote(rows)
+		if err != nil {
+			return nil, err
+		}
+		notes = append(notes, *n)
+	}
+	return notes, rows.Err()
+}
+
+// RestoreNote takes a note out of the trash. It keeps its id, its etag and its
+// modified time, so clients see it again on the next pull.
+func (s *Store) RestoreNote(user string, id int64) error {
+	res, err := s.db.Exec(
+		`UPDATE notes SET deleted_at=0 WHERE id=? AND user=? AND deleted_at>0`, id, user,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// PurgeNote deletes a trashed note for good. Only notes already in the trash
+// can be purged, so a live note is never lost by this path.
+func (s *Store) PurgeNote(user string, id int64) error {
+	res, err := s.db.Exec(`DELETE FROM notes WHERE id=? AND user=? AND deleted_at>0`, id, user)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// PurgeTrash empties the trash of a user and returns the ids it removed, so the
+// caller can delete their attachments.
+func (s *Store) PurgeTrash(user string) ([]int64, error) {
+	return s.purge(user, 0)
+}
+
+// PurgeExpired removes trashed notes deleted before the given timestamp and
+// returns their ids. It runs across all users because the retention is global.
+func (s *Store) PurgeExpired(before int64) ([]int64, error) {
+	return s.purge("", before)
+}
+
+func (s *Store) purge(user string, before int64) ([]int64, error) {
+	query := `SELECT id FROM notes WHERE deleted_at>0`
+	args := []interface{}{}
+	if user != "" {
+		query += ` AND user=?`
+		args = append(args, user)
+	}
+	if before > 0 {
+		query += ` AND deleted_at<?`
+		args = append(args, before)
+	}
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for _, id := range ids {
+		if _, err := s.db.Exec(`DELETE FROM notes WHERE id=?`, id); err != nil {
+			return ids, err
+		}
+	}
+	return ids, nil
+}
+
 func (s *Store) SetFavorite(user string, id int64, favorite bool) (*Note, error) {
 	favInt := 0
 	if favorite {
@@ -153,7 +259,7 @@ func (s *Store) SetFavorite(user string, id int64, favorite bool) (*Note, error)
 	}
 	now := time.Now().Unix()
 	res, err := s.db.Exec(
-		`UPDATE notes SET favorite=?, modified=?, etag=? WHERE id=? AND user=?`,
+		`UPDATE notes SET favorite=?, modified=?, etag=? WHERE id=? AND user=? AND deleted_at=0`,
 		favInt, now, fmt.Sprintf("%x", now), id, user,
 	)
 	if err != nil {
@@ -168,7 +274,7 @@ func (s *Store) SetFavorite(user string, id int64, favorite bool) (*Note, error)
 func (s *Store) SearchNotes(user string, query string, maxResults int) ([]Note, error) {
 	pattern := "%" + query + "%"
 	rows, err := s.db.Query(
-		`SELECT id, etag, modified, title, category, content, favorite FROM notes WHERE user=? AND (title LIKE ? OR content LIKE ?) ORDER BY modified DESC LIMIT ?`,
+		`SELECT id, etag, modified, title, category, content, favorite, deleted_at FROM notes WHERE user=? AND deleted_at=0 AND (title LIKE ? OR content LIKE ?) ORDER BY modified DESC LIMIT ?`,
 		user, pattern, pattern, maxResults,
 	)
 	if err != nil {

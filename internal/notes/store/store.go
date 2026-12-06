@@ -12,7 +12,7 @@ import (
 func scanNote(row dbRowScanner) (*Note, error) {
 	var n Note
 	var favInt int
-	err := row.Scan(&n.ID, &n.Etag, &n.Modified, &n.Title, &n.Category, &n.Content, &favInt)
+	err := row.Scan(&n.ID, &n.Etag, &n.Modified, &n.Title, &n.Category, &n.Content, &favInt, &n.DeletedAt)
 	n.Favorite = favInt == 1
 	return &n, err
 }
