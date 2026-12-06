@@ -174,11 +174,30 @@ func (p *Proxy) probeContentType(ctx context.Context, u string) (string, bool) {
 	return "", false
 }
 
+// sandboxCSP is sent with every proxied body. The proxy answers on the
+// OpenCloud origin, so a document it serves (an SVG opened directly, a mislabeled
+// HTML page) would otherwise run script with access to the OpenCloud session.
+// With this policy the browser renders it in an opaque origin with no script,
+// and <img>/<audio>/<video> embedding is unaffected.
+const sandboxCSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; media-src 'self'; sandbox"
+
+// setSafeHeaders hardens a proxied response: no MIME sniffing, sandboxed if it
+// is ever navigated to, and SVG (the only image type that can carry script) is
+// forced to download instead of rendering as a document.
+func setSafeHeaders(h http.Header, ct string) {
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", sandboxCSP)
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	if strings.HasPrefix(ct, "image/svg") {
+		h.Set("Content-Disposition", "attachment")
+	}
+}
+
 // serveImage: image with on disk cache (original behavior).
 func (p *Proxy) serveImage(w http.ResponseWriter, r *http.Request, u, ct string) {
 	base := filepath.Join(p.dir, cachePath(u))
 	if cachedCT, err := os.ReadFile(base + ".ct"); err == nil {
-		if img, err := os.ReadFile(base); err == nil {
+		if img, err := os.ReadFile(base); err == nil && strings.HasPrefix(string(cachedCT), "image/") {
 			p.respond(w, string(cachedCT), img)
 			return
 		}
@@ -199,10 +218,14 @@ func (p *Proxy) serveImage(w http.ResponseWriter, r *http.Request, u, ct string)
 		http.Error(w, "not available", http.StatusBadGateway)
 		return
 	}
-	if ct2 := strings.ToLower(resp.Header.Get("Content-Type")); !strings.HasPrefix(ct2, "image/") {
+	ct2 := strings.ToLower(resp.Header.Get("Content-Type"))
+	if !strings.HasPrefix(ct2, "image/") {
 		http.Error(w, "not an image", http.StatusUnsupportedMediaType)
 		return
 	}
+	// Cache and serve the type of the body actually received, not the one the
+	// probe saw: a redirect or a different GET answer can change it.
+	ct = ct2
 	img, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes))
 	if err != nil || len(img) == 0 {
 		http.Error(w, "not available", http.StatusBadGateway)
@@ -239,6 +262,7 @@ func (p *Proxy) serveMedia(w http.ResponseWriter, r *http.Request, u, ct string)
 
 	h := w.Header()
 	h.Set("Content-Type", ct)
+	setSafeHeaders(h, ct)
 	h.Set("Accept-Ranges", "bytes")
 	if cr := resp.Header.Get("Content-Range"); cr != "" {
 		h.Set("Content-Range", cr)
@@ -253,6 +277,7 @@ func (p *Proxy) serveMedia(w http.ResponseWriter, r *http.Request, u, ct string)
 
 func (p *Proxy) respond(w http.ResponseWriter, ct string, img []byte) {
 	w.Header().Set("Content-Type", ct)
+	setSafeHeaders(w.Header(), ct)
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(img)
