@@ -415,3 +415,26 @@ func ExampleCredential() {
 	fmt.Println(c.Bearer != "")
 	// Output: true
 }
+
+// TestCacheIsBounded: distinct failed credentials must not grow the cache
+// without limit (unauthenticated memory exhaustion).
+func TestCacheIsBounded(t *testing.T) {
+	v := NewGraphValidator("http://127.0.0.1:1", nil, nil)
+	for i := 0; i < maxCacheEntries*2; i++ {
+		v.store(fmt.Sprintf("basic:u%d:x", i), nil, true)
+	}
+	v.st.mu.Lock()
+	n := len(v.st.cache)
+	v.st.mu.Unlock()
+	if n > maxCacheEntries {
+		t.Fatalf("cache grew to %d entries, cap is %d", n, maxCacheEntries)
+	}
+	// A positive entry survives a flood of negative ones.
+	v.store("basic:alice:good", &User{ID: "a"}, false)
+	for i := 0; i < maxCacheEntries; i++ {
+		v.store(fmt.Sprintf("basic:x%d:y", i), nil, true)
+	}
+	if u, neg, hit := v.lookup("basic:alice:good"); !hit || neg || u == nil {
+		t.Fatal("positive entry evicted by negative flood")
+	}
+}

@@ -198,7 +198,7 @@ func (s *Server) markFeedRead(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.store.GetFeed(user(r).ID, id); errors.Is(err, store.ErrNotFound) {
+	if _, err := s.store.GetFeed(user(r).ID, id); err != nil {
 		errorStatus(w, r, http.StatusNotFound, "feed_not_found")
 		return
 	}

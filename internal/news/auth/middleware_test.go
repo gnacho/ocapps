@@ -376,3 +376,18 @@ func TestNewShadowValidatorFallsBackToTheDefaultLogger(t *testing.T) {
 		t.Fatal("a nil logger must fall back to the default one")
 	}
 }
+
+// TestUpsertShadowRefusesAUsernameOwnedByAnotherOCID: a recreated IDM account
+// (new oc_id, same login) must not inherit the old account's data and role.
+func TestUpsertShadowRefusesAUsernameOwnedByAnotherOCID(t *testing.T) {
+	st := newStore(t)
+	if _, err := st.CreateUserWithOCID("alice", "uuid-old", "shadow:x", "Alice", "admin"); err != nil {
+		t.Fatalf("CreateUserWithOCID: %v", err)
+	}
+	v := NewShadowValidator(nil, st, discardLogger())
+
+	u, err := v.upsertShadow(&commonauth.User{ID: "uuid-new", Username: "alice", DisplayName: "Someone else"})
+	if err == nil {
+		t.Fatalf("upsertShadow handed the old account (id %d, oc_id %q) to a new oc_id", u.ID, u.OCID)
+	}
+}

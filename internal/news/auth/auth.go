@@ -97,7 +97,10 @@ type shadowEntry struct {
 	expiry time.Time
 }
 
-const shadowCacheTTL = 5 * time.Minute
+const (
+	shadowCacheTTL = 5 * time.Minute
+	shadowCacheMax = 10000
+)
 
 // NewShadowValidator builds the glue on top of the common Graph validator
 // (already configured with the MultiTenant policy by the module wiring).
@@ -136,8 +139,21 @@ func (v *ShadowValidator) Validate(ctx context.Context, cred Credential) (*store
 	}
 	v.store.TouchLogin(u.ID)
 
+	now := time.Now()
 	v.mu.Lock()
-	v.cache[key] = shadowEntry{userID: u.ID, expiry: time.Now().Add(shadowCacheTTL)}
+	if len(v.cache) >= shadowCacheMax {
+		// Only valid credentials reach this point, but the map was never
+		// pruned: drop expired entries, and everything if that is not enough.
+		for k, e := range v.cache {
+			if now.After(e.expiry) {
+				delete(v.cache, k)
+			}
+		}
+		if len(v.cache) >= shadowCacheMax {
+			clear(v.cache)
+		}
+	}
+	v.cache[key] = shadowEntry{userID: u.ID, expiry: now.Add(shadowCacheTTL)}
 	v.mu.Unlock()
 	return u, true
 }
@@ -159,6 +175,18 @@ func (v *ShadowValidator) upsertShadow(gu *commonauth.User) (*store.User, error)
 	}
 	username := gu.Username // common: the Basic one, or SAM→UPN→mail→uuid with Bearer
 	if u, err := v.store.GetUserByUsername(username); err == nil && gu.ID != "" {
+		// A row already linked to ANOTHER oc_id belongs to a different
+		// account that happened to have (or had) this name: a deleted and
+		// recreated IDM user, or a Bearer identity whose fallback name (UPN,
+		// mail) equals someone else's login. Handing it over would give the
+		// newcomer that person's feeds, shares and, for the first user, the
+		// admin role. Refuse instead of guessing; an admin can rename or
+		// delete the stale row.
+		if u.OCID != "" && u.OCID != gu.ID {
+			v.log.Warn("username already linked to another OpenCloud account, refusing",
+				"username", username, "oc_id", gu.ID)
+			return nil, fmt.Errorf("username %q is linked to another account", username)
+		}
 		if u.OCID == "" {
 			_ = v.store.SetUserOCID(u.ID, gu.ID)
 		}
@@ -182,7 +210,7 @@ func (v *ShadowValidator) upsertShadow(gu *commonauth.User) (*store.User, error)
 					return u, nil
 				}
 			}
-			if u, e := v.store.GetUserByUsername(username); e == nil {
+			if u, e := v.store.GetUserByUsername(username); e == nil && (u.OCID == "" || u.OCID == gu.ID) {
 				return u, nil
 			}
 		}
