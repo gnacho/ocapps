@@ -213,9 +213,26 @@ if [ "$WITH_EXTENSIONS" = 1 ] && [ -n "$APPS" ]; then
   say "== updater and extensions ($APPS)"
   # The helper runs as root: take it from the same tag as the binary that was
   # just checksum-verified, never from the moving main branch.
+  # Refreshed on every install, not only when missing: a server upgraded from an
+  # older release would otherwise keep the old helper, which does not verify
+  # the asset digest before unpacking the zip as root.
   [ -n "$UPDATER_URL" ] || UPDATER_URL="https://raw.githubusercontent.com/$REPO/$VERSION/deploy/extensions-updater.sh"
-  if [ ! -x "$HELPER" ]; then
+  if [ "$DRY_RUN" = 1 ]; then
     run "curl -fsSL --proto '=https' -o '$HELPER' '$UPDATER_URL' && chmod 755 '$HELPER'"
+  else
+    helper_tmp=$(mktemp)
+    if ! curl -fsSL --proto '=https' -o "$helper_tmp" "$UPDATER_URL"; then
+      if [ -x "$HELPER" ]; then
+        say "   helper download failed, keeping the installed one"
+      else
+        echo "error: cannot fetch the updater helper" >&2
+        exit 1
+      fi
+    elif ! cmp -s "$helper_tmp" "$HELPER"; then
+      install -m 755 -o root -g root "$helper_tmp" "$HELPER"
+      say "   helper updated from $VERSION"
+    fi
+    rm -f "$helper_tmp"
   fi
   if [ "$DRY_RUN" = 0 ]; then
     [ -f "$ETC/extensions.conf" ] || printf '%s\n' \
