@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gnacho/ocapps/internal/common/cred"
@@ -33,6 +34,12 @@ import (
 )
 
 const (
+	// cacheMaxAge: cached images older than this are deleted by prune. The
+	// cache had no expiry at all, so the imgcache dir only ever grew.
+	cacheMaxAge = 30 * 24 * time.Hour
+	// pruneEvery: a prune pass is started once per this many cache writes.
+	pruneEvery = 500
+
 	maxImageBytes = 8 << 20 // 8 MB
 	fetchTimeout  = 15 * time.Second
 	userAgent     = "ocapps/0.1 (+https://github.com/gnacho/ocapps)"
@@ -43,6 +50,9 @@ type Proxy struct {
 	dir    string // on disk cache
 	client *http.Client
 	log    *slog.Logger
+
+	writes  atomic.Int64 // cache writes since start, drives maybePrune
+	pruning atomic.Bool  // a prune pass is running
 }
 
 // New loads (or generates) the secret in <dataDir>/imgsecret and prepares the
@@ -233,6 +243,7 @@ func (p *Proxy) serveImage(w http.ResponseWriter, r *http.Request, u, ct string)
 	}
 	_ = os.WriteFile(base, img, 0o600)
 	_ = os.WriteFile(base+".ct", []byte(ct), 0o600)
+	p.maybePrune()
 	p.respond(w, ct, img)
 }
 
@@ -273,6 +284,49 @@ func (p *Proxy) serveMedia(w http.ResponseWriter, r *http.Request, u, ct string)
 	}
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
+}
+
+// maybePrune starts a background prune every pruneEvery cache writes (and on
+// the first one, so a long-running instance with an old cache is cleaned soon
+// after start). Only one pass runs at a time.
+func (p *Proxy) maybePrune() {
+	if p.writes.Add(1)%pruneEvery != 1 {
+		return
+	}
+	if !p.pruning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer p.pruning.Store(false)
+		if n, err := p.Prune(time.Now().Add(-cacheMaxAge)); err != nil {
+			p.log.Warn("imgproxy prune", "err", err)
+		} else if n > 0 {
+			p.log.Info("imgproxy prune", "removed", n)
+		}
+	}()
+}
+
+// Prune deletes cached images (and their .ct sidecars) last written before
+// cutoff. It returns how many files were removed.
+func (p *Proxy) Prune(cutoff time.Time) (int, error) {
+	entries, err := os.ReadDir(p.dir)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if os.Remove(filepath.Join(p.dir, e.Name())) == nil {
+			n++
+		}
+	}
+	return n, nil
 }
 
 func (p *Proxy) respond(w http.ResponseWriter, ct string, img []byte) {

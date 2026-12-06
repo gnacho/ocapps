@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTestProxy(t *testing.T) *Proxy {
@@ -244,5 +245,33 @@ func TestServeSVGIsSandboxed(t *testing.T) {
 		if h.Get("Content-Disposition") != "attachment" {
 			t.Errorf("pass %d: SVG must be served as attachment", i)
 		}
+	}
+}
+
+// TestPruneRemovesOldEntries: the disk cache has an age limit.
+func TestPruneRemovesOldEntries(t *testing.T) {
+	p := newTestProxy(t)
+	oldF := filepath.Join(p.dir, "old")
+	newF := filepath.Join(p.dir, "new")
+	for _, f := range []string{oldF, oldF + ".ct", newF, newF + ".ct"} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-2 * cacheMaxAge)
+	for _, f := range []string{oldF, oldF + ".ct"} {
+		if err := os.Chtimes(f, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := p.Prune(time.Now().Add(-cacheMaxAge))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("removed %d files, want 2", n)
+	}
+	if _, err := os.Stat(newF); err != nil {
+		t.Fatal("fresh entry removed")
 	}
 }
