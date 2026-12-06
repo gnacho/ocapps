@@ -23,7 +23,7 @@
 
 * { box-sizing: border-box; }
 
-html { scroll-behavior: smooth; }
+html { scroll-behavior: smooth; scroll-padding-top: 92px; }
 
 body {
   margin: 0;
@@ -31,7 +31,6 @@ body {
   color: var(--text);
   font-family: Inter, system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
 }
 
 a { color: var(--purple-soft); text-decoration: none; }
@@ -215,6 +214,16 @@ h1, h2, h3 { margin: 0; }
 
 /* ---------- nav ---------- */
 
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: rgba(9, 13, 26, 0.74);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
 .nav {
   position: relative;
   display: flex;
@@ -222,7 +231,7 @@ h1, h2, h3 { margin: 0; }
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 22px 0;
+  padding: 16px 0;
 }
 
 .brand {
@@ -588,42 +597,11 @@ h1, h2, h3 { margin: 0; }
 
 /* ---------- video ---------- */
 
-.video-section { padding: 64px 0 72px; }
-
-.video-inner {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 48px;
-  align-items: center;
-}
-
-.video-copy { flex: 1 1 320px; min-width: 0; }
-.video-copy .section-title { margin-bottom: 12px; }
-
-.video-note {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  margin: 20px 0 0;
-  font-size: 14px;
-  color: var(--muted-2);
-}
-.video-note::before {
-  content: "EN";
-  padding: 3px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.06);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: var(--text);
-}
+.video-section { padding: 56px 0 80px; }
 
 .video-frame {
   position: relative;
-  flex: 1.5 1 560px;
-  min-width: 0;
+  width: 100%;
   border-radius: 20px;
   overflow: hidden;
   border: 1px solid var(--border);
@@ -1153,7 +1131,6 @@ h1, h2, h3 { margin: 0; }
   .band-inner { padding-top: 64px; padding-bottom: 64px; }
   .section { padding: 64px 0; }
   .video-section { padding: 40px 0 48px; }
-  .video-inner { gap: 24px; }
   .cta { padding: 44px 22px; margin-bottom: 64px; }
   .panel-shot { flex-basis: 100%; }
   .panel-title { font-size: 30px; }
@@ -1163,7 +1140,14 @@ h1, h2, h3 { margin: 0; }
 }
 
 @media (max-width: 560px) {
+  html { scroll-padding-top: 84px; }
   .nav-links { display: none; }
+  .nav { padding: 10px 0; gap: 10px; }
+  .brand { font-size: 20px; gap: 8px; }
+  .brand svg { width: 28px; height: 28px; }
+  .nav-right { gap: 10px; }
+  .nav-github { padding: 9px 14px; font-size: 14px; border-radius: 10px; }
+  .langs button { min-width: 34px; min-height: 30px; font-size: 13px; }
   .hero-title { font-size: clamp(38px, 10vw, 48px); }
   .hero-sub { font-size: 18px; }
   .memories-grid { flex-wrap: wrap; }

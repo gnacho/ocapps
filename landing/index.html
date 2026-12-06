@@ -28,7 +28,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
-<link rel="stylesheet" href="styles.css?v=2">
+<link rel="stylesheet" href="styles.css?v=4">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -100,7 +100,8 @@
 </div>
 
 <div class="page">
-  <header class="wrap">
+  <header class="site-header">
+    <div class="wrap">
     <nav class="nav" aria-label="Main">
       <a class="brand" href="#top">
         <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><rect x="1" y="1" width="32" height="32" rx="10" fill="none" stroke="#a78bfa" stroke-width="2"></rect><circle cx="13" cy="17" r="5" fill="none" stroke="#38bdf8" stroke-width="2"></circle><path d="M20 12v10M20 17h5" stroke="#4ade80" stroke-width="2" stroke-linecap="round"></path></svg>
@@ -120,6 +121,7 @@
         <a class="nav-github" href="https://github.com/gnacho/ocapps">GitHub</a>
       </div>
     </nav>
+    </div>
   </header>
 
   <main id="main">
@@ -192,13 +194,7 @@
     </div>
 
     <section class="video-section" id="video">
-      <div class="wrap video-inner">
-        <div class="video-copy">
-          <p class="kicker kicker-purple" data-i18n="video.kicker">In 35 seconds</p>
-          <h2 class="section-title" data-i18n="video.title">The whole cloud, in one clip.</h2>
-          <p class="section-sub" data-i18n="video.sub">Files, calendar, contacts, notes, news and photos in a single walkthrough, with the real interface.</p>
-          <p class="video-note" data-i18n="video.note">Narrated in English.</p>
-        </div>
+      <div class="wrap">
         <div class="video-frame">
           <video id="promo" poster="assets/video-poster.webp" controls playsinline preload="none" width="1280" height="720" aria-label="ocapps promo video: files, calendar, contacts, notes, news and photos" data-i18n-aria="video.label">
             <source src="assets/ocapps-720.webm" type="video/webm">
@@ -559,7 +555,7 @@
   </main>
 </div>
 
-<script src="i18n.js?v=2"></script>
-<script src="app.js?v=2"></script>
+<script src="i18n.js?v=4"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>
