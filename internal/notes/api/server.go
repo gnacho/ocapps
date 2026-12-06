@@ -107,9 +107,17 @@ func (s *Server) Router() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc(s.base+"notes", s.handleNotes)
+	// The trash routes are registered before the generic notes/ handler so the
+	// longest pattern wins and "trash" is never parsed as a note id.
+	mux.HandleFunc(s.base+"notes/trash", s.handleTrash)
+	mux.HandleFunc(s.base+"notes/trash/", s.handleTrashItem)
 	mux.HandleFunc(s.base+"notes/", func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, s.base), "/")
 		if len(parts) >= 2 && parts[0] == "notes" && parts[1] != "" {
+			if len(parts) >= 3 && parts[2] == "restore" {
+				s.handleRestoreNote(w, r, parts[1])
+				return
+			}
 			idStr := parts[1]
 			s.handleNoteByID(w, r, idStr)
 			return
@@ -626,14 +634,129 @@ func (s *Server) handleDeleteNote(w http.ResponseWriter, r *http.Request, id int
 		return
 	}
 
-	if s.attachments != nil {
+	// The note is in the trash, not gone: its attachments stay attached until
+	// the note is purged for good.
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprintln(w, `{}`)
+}
+
+// trashRetention is how long a trashed note is kept before it is purged.
+const trashRetention = 30 * 24 * time.Hour
+
+// handleTrash lists the trash and empties it.
+func (s *Server) handleTrash(w http.ResponseWriter, r *http.Request) {
+	user := currentUser(r)
+	switch r.Method {
+	case http.MethodGet:
+		s.purgeExpiredTrash()
+		notes, err := s.store.ListTrash(user)
+		if err != nil {
+			http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
+			return
+		}
+		result := make([]map[string]interface{}, 0, len(notes))
+		for _, n := range notes {
+			result = append(result, map[string]interface{}{
+				"id":        n.ID,
+				"etag":      n.Etag,
+				"modified":  n.Modified,
+				"title":     n.Title,
+				"category":  n.Category,
+				"content":   n.Content,
+				"favorite":  n.Favorite,
+				"readonly":  n.Readonly,
+				"deletedAt": n.DeletedAt,
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(result)
+	case http.MethodDelete:
+		ids, err := s.store.PurgeTrash(user)
+		if err != nil {
+			http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
+			return
+		}
+		s.deleteAttachments(ids)
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintln(w, `{}`)
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleTrashItem purges a single trashed note.
+func (s *Server) handleTrashItem(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	idStr := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, s.base+"notes/trash/"), "/")
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil {
+		http.Error(w, `{"error":"invalid id"}`, http.StatusBadRequest)
+		return
+	}
+	err = s.store.PurgeNote(currentUser(r), id)
+	if err == sql.ErrNoRows {
+		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
+		return
+	}
+	s.deleteAttachments([]int64{id})
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprintln(w, `{}`)
+}
+
+// handleRestoreNote takes a note out of the trash.
+func (s *Server) handleRestoreNote(w http.ResponseWriter, r *http.Request, idStr string) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil {
+		http.Error(w, `{"error":"invalid id"}`, http.StatusBadRequest)
+		return
+	}
+	err = s.store.RestoreNote(currentUser(r), id)
+	if err == sql.ErrNoRows {
+		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprintln(w, `{}`)
+}
+
+// purgeExpiredTrash removes the notes that have been in the trash for longer
+// than the retention window, with their attachments.
+func (s *Server) purgeExpiredTrash() {
+	before := time.Now().Add(-trashRetention).Unix()
+	ids, err := s.store.PurgeExpired(before)
+	if err != nil {
+		slog.Default().Error("purge expired trash", "err", err)
+		return
+	}
+	s.deleteAttachments(ids)
+}
+
+// deleteAttachments drops the attachments of purged notes. A failure is logged
+// and does not fail the request: the note is already gone.
+func (s *Server) deleteAttachments(ids []int64) {
+	if s.attachments == nil {
+		return
+	}
+	for _, id := range ids {
 		if err := s.attachments.DeleteNote(id); err != nil {
 			slog.Default().Error("delete note attachments", "id", id, "err", err)
 		}
 	}
-
-	w.WriteHeader(http.StatusOK)
-	_, _ = fmt.Fprintln(w, `{}`)
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
