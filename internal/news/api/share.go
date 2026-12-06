@@ -73,9 +73,9 @@ func (s *Server) sharePage(w http.ResponseWriter, r *http.Request) {
 	}
 	level := s.ownerLinkHygiene(it.FeedID)
 	body := s.rewriteBody(it.Body, level)
-	link := privacy.CleanHref(it.URL, level)
+	link := privacy.WebURL(privacy.CleanHref(it.URL, level))
 	media := ""
-	if it.EnclosureLink != nil && it.EnclosureMime != nil {
+	if it.EnclosureLink != nil && it.EnclosureMime != nil && privacy.WebURL(*it.EnclosureLink) != "" {
 		if len(*it.EnclosureMime) >= 6 && (*it.EnclosureMime)[:6] == "audio/" {
 			media = `<audio src="` + html.EscapeString(*it.EnclosureLink) + `" controls preload="metadata" style="width:100%;margin:0 0 12px"></audio>`
 		} else if len(*it.EnclosureMime) >= 6 && (*it.EnclosureMime)[:6] == "video/" {
@@ -109,7 +109,14 @@ footer{margin-top:32px;font-size:12px;opacity:.5;border-top:1px solid #e5e5e5;pa
 		html.EscapeString(it.Title),
 		html.EscapeString(link), html.EscapeString(it.Title),
 		html.EscapeString(feed.Title), author, date, media, body, html.EscapeString(link))
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	// The page is public and lives on the OpenCloud origin: no script may run
+	// in it, whatever ends up in the stored item (defence in depth on top of
+	// bluemonday and WebURL). Images and media are the only remote loads.
+	h.Set("Content-Security-Policy", "default-src 'none'; img-src * data:; media-src *; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(page))
 }

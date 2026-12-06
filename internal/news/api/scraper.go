@@ -1,12 +1,9 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/andybalholm/cascadia"
-
-	"github.com/gnacho/ocapps/internal/news/store"
 )
 
 // getFeedScraper: CSS extraction selector of the feed (GET /feeds/{id}/scraper).
@@ -16,7 +13,7 @@ func (s *Server) getFeedScraper(w http.ResponseWriter, r *http.Request) {
 		errorStatus(w, r, http.StatusNotFound, "feed_not_found")
 		return
 	}
-	if _, err := s.store.GetFeed(user(r).ID, id); errors.Is(err, store.ErrNotFound) {
+	if _, err := s.store.GetFeed(user(r).ID, id); err != nil {
 		errorStatus(w, r, http.StatusNotFound, "feed_not_found")
 		return
 	}
@@ -35,7 +32,7 @@ func (s *Server) setFeedScraper(w http.ResponseWriter, r *http.Request) {
 		errorStatus(w, r, http.StatusNotFound, "feed_not_found")
 		return
 	}
-	if _, err := s.store.GetFeed(user(r).ID, id); errors.Is(err, store.ErrNotFound) {
+	if _, err := s.store.GetFeed(user(r).ID, id); err != nil {
 		errorStatus(w, r, http.StatusNotFound, "feed_not_found")
 		return
 	}

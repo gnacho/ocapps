@@ -77,3 +77,38 @@ func TestCheckURL(t *testing.T) {
 		t.Error("nil url: expected an error")
 	}
 }
+
+func TestIsBlockedIPExtraRanges(t *testing.T) {
+	for _, s := range []string{
+		"100.64.0.1",      // CGNAT
+		"0.1.2.3",         // this network
+		"198.18.0.1",      // benchmarking
+		"255.255.255.255", // broadcast
+		"64:ff9b::7f00:1", // NAT64 of 127.0.0.1
+		"2002:7f00:1::1",  // 6to4 of 127.0.0.1
+		"::ffff:10.0.0.1", // IPv4-mapped private
+	} {
+		if !isBlockedIP(net.ParseIP(s)) {
+			t.Errorf("%s should be blocked", s)
+		}
+	}
+	for _, s := range []string{"1.1.1.1", "2606:4700:4700::1111"} {
+		if isBlockedIP(net.ParseIP(s)) {
+			t.Errorf("%s should be allowed", s)
+		}
+	}
+}
+
+// The dialer hook is what defeats DNS rebinding: it judges the IP that is
+// really dialed, whatever the name resolved to during the early check.
+func TestControlBlockedSeesDialedIP(t *testing.T) {
+	if err := controlBlocked("tcp4", "127.0.0.1:80", nil); err == nil {
+		t.Fatal("loopback must be refused at connect time")
+	}
+	if err := controlBlocked("tcp6", "[::1]:443", nil); err == nil {
+		t.Fatal("IPv6 loopback must be refused at connect time")
+	}
+	if err := controlBlocked("tcp4", "93.184.215.14:443", nil); err != nil {
+		t.Fatalf("public address refused: %v", err)
+	}
+}

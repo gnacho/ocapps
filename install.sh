@@ -26,7 +26,7 @@ UNIT="/etc/systemd/system/opencloud-apps.service"
 HELPER="/usr/local/sbin/ocapps-ext"
 APPS_DIR="/etc/opencloud/web/assets/apps"
 SERVICE="opencloud"
-UPDATER_URL="https://raw.githubusercontent.com/gnacho/ocapps/main/deploy/extensions-updater.sh"
+UPDATER_URL="${UPDATER_URL:-}" # default: the script of the release being installed (see step 4)
 
 OC_URL=""
 APPS="news,notes,ocphotos"
@@ -211,8 +211,11 @@ run "systemctl enable --now opencloud-apps"
 # 4. extensions
 if [ "$WITH_EXTENSIONS" = 1 ] && [ -n "$APPS" ]; then
   say "== updater and extensions ($APPS)"
+  # The helper runs as root: take it from the same tag as the binary that was
+  # just checksum-verified, never from the moving main branch.
+  [ -n "$UPDATER_URL" ] || UPDATER_URL="https://raw.githubusercontent.com/$REPO/$VERSION/deploy/extensions-updater.sh"
   if [ ! -x "$HELPER" ]; then
-    run "curl -fsSL -o '$HELPER' '$UPDATER_URL' && chmod 755 '$HELPER'"
+    run "curl -fsSL --proto '=https' -o '$HELPER' '$UPDATER_URL' && chmod 755 '$HELPER'"
   fi
   if [ "$DRY_RUN" = 0 ]; then
     [ -f "$ETC/extensions.conf" ] || printf '%s\n' \

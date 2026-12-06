@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTestProxy(t *testing.T) *Proxy {
@@ -209,5 +210,68 @@ func TestServeTipoNoPermitido(t *testing.T) {
 	}
 	if !strings.Contains(resp.Header.Get("Content-Type"), "text/plain") {
 		t.Fatalf("error is not plain text: %q", resp.Header.Get("Content-Type"))
+	}
+}
+
+// TestServeSVGIsSandboxed: an SVG served from the OpenCloud origin must never
+// run as a document there (stored XSS through a signed proxy URL).
+func TestServeSVGIsSandboxed(t *testing.T) {
+	p := newTestProxy(t)
+	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/svg+xml")
+		_, _ = w.Write(svg)
+	}))
+	defer origin.Close()
+	u := origin.URL + "/x.svg"
+	srv := httptest.NewServer(http.HandlerFunc(p.Serve))
+	defer srv.Close()
+	for i := 0; i < 2; i++ { // first fetch, then from the disk cache
+		resp, err := http.Get(srv.URL + "?u=" + url.QueryEscape(u) + "&t=" + p.Sign(u))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("pass %d: status %d", i, resp.StatusCode)
+		}
+		h := resp.Header
+		if h.Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("pass %d: missing nosniff", i)
+		}
+		if !strings.Contains(h.Get("Content-Security-Policy"), "sandbox") {
+			t.Errorf("pass %d: missing sandbox CSP, got %q", i, h.Get("Content-Security-Policy"))
+		}
+		if h.Get("Content-Disposition") != "attachment" {
+			t.Errorf("pass %d: SVG must be served as attachment", i)
+		}
+	}
+}
+
+// TestPruneRemovesOldEntries: the disk cache has an age limit.
+func TestPruneRemovesOldEntries(t *testing.T) {
+	p := newTestProxy(t)
+	oldF := filepath.Join(p.dir, "old")
+	newF := filepath.Join(p.dir, "new")
+	for _, f := range []string{oldF, oldF + ".ct", newF, newF + ".ct"} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-2 * cacheMaxAge)
+	for _, f := range []string{oldF, oldF + ".ct"} {
+		if err := os.Chtimes(f, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := p.Prune(time.Now().Add(-cacheMaxAge))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("removed %d files, want 2", n)
+	}
+	if _, err := os.Stat(newF); err != nil {
+		t.Fatal("fresh entry removed")
 	}
 }

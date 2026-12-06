@@ -237,3 +237,30 @@ func TestClusterKey(t *testing.T) {
 		t.Error("different stories should not share a cluster")
 	}
 }
+
+// TestParseDropsScriptLinks: a feed author controls <link>, so only http(s)
+// survives (relative links are resolved against the site first).
+func TestParseDropsScriptLinks(t *testing.T) {
+	doc := `<?xml version="1.0"?><rss version="2.0"><channel>
+<title>t</title><link>https://site.example/</link>
+<item><guid>a</guid><title>a</title><link>javascript:alert(document.domain)</link>
+<enclosure url="javascript:alert(1)" type="audio/mpeg" length="1"/></item>
+<item><guid>b</guid><title>b</title><link>/post/2</link></item>
+</channel></rss>`
+	_, items, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("items: %d", len(items))
+	}
+	if items[0].URL != "" {
+		t.Errorf("javascript: link kept: %q", items[0].URL)
+	}
+	if items[0].EnclosureLink != nil {
+		t.Errorf("javascript: enclosure kept: %q", *items[0].EnclosureLink)
+	}
+	if items[1].URL != "https://site.example/post/2" {
+		t.Errorf("relative link not resolved: %q", items[1].URL)
+	}
+}

@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gnacho/ocapps/internal/common/cred"
@@ -33,6 +34,12 @@ import (
 )
 
 const (
+	// cacheMaxAge: cached images older than this are deleted by prune. The
+	// cache had no expiry at all, so the imgcache dir only ever grew.
+	cacheMaxAge = 30 * 24 * time.Hour
+	// pruneEvery: a prune pass is started once per this many cache writes.
+	pruneEvery = 500
+
 	maxImageBytes = 8 << 20 // 8 MB
 	fetchTimeout  = 15 * time.Second
 	userAgent     = "ocapps/0.1 (+https://github.com/gnacho/ocapps)"
@@ -43,6 +50,9 @@ type Proxy struct {
 	dir    string // on disk cache
 	client *http.Client
 	log    *slog.Logger
+
+	writes  atomic.Int64 // cache writes since start, drives maybePrune
+	pruning atomic.Bool  // a prune pass is running
 }
 
 // New loads (or generates) the secret in <dataDir>/imgsecret and prepares the
@@ -124,7 +134,7 @@ func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case strings.HasPrefix(ct, "image/"):
-		p.serveImage(w, r, u, ct)
+		p.serveImage(w, r, u)
 	case strings.HasPrefix(ct, "audio/"), strings.HasPrefix(ct, "video/"):
 		p.serveMedia(w, r, u, ct)
 	default:
@@ -174,11 +184,30 @@ func (p *Proxy) probeContentType(ctx context.Context, u string) (string, bool) {
 	return "", false
 }
 
+// sandboxCSP is sent with every proxied body. The proxy answers on the
+// OpenCloud origin, so a document it serves (an SVG opened directly, a mislabeled
+// HTML page) would otherwise run script with access to the OpenCloud session.
+// With this policy the browser renders it in an opaque origin with no script,
+// and <img>/<audio>/<video> embedding is unaffected.
+const sandboxCSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; media-src 'self'; sandbox"
+
+// setSafeHeaders hardens a proxied response: no MIME sniffing, sandboxed if it
+// is ever navigated to, and SVG (the only image type that can carry script) is
+// forced to download instead of rendering as a document.
+func setSafeHeaders(h http.Header, ct string) {
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", sandboxCSP)
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	if strings.HasPrefix(ct, "image/svg") {
+		h.Set("Content-Disposition", "attachment")
+	}
+}
+
 // serveImage: image with on disk cache (original behavior).
-func (p *Proxy) serveImage(w http.ResponseWriter, r *http.Request, u, ct string) {
+func (p *Proxy) serveImage(w http.ResponseWriter, r *http.Request, u string) {
 	base := filepath.Join(p.dir, cachePath(u))
 	if cachedCT, err := os.ReadFile(base + ".ct"); err == nil {
-		if img, err := os.ReadFile(base); err == nil {
+		if img, err := os.ReadFile(base); err == nil && strings.HasPrefix(string(cachedCT), "image/") {
 			p.respond(w, string(cachedCT), img)
 			return
 		}
@@ -199,10 +228,13 @@ func (p *Proxy) serveImage(w http.ResponseWriter, r *http.Request, u, ct string)
 		http.Error(w, "not available", http.StatusBadGateway)
 		return
 	}
-	if ct2 := strings.ToLower(resp.Header.Get("Content-Type")); !strings.HasPrefix(ct2, "image/") {
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if !strings.HasPrefix(ct, "image/") {
 		http.Error(w, "not an image", http.StatusUnsupportedMediaType)
 		return
 	}
+	// Cache and serve the type of the body actually received, not the one the
+	// probe saw: a redirect or a different GET answer can change it.
 	img, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes))
 	if err != nil || len(img) == 0 {
 		http.Error(w, "not available", http.StatusBadGateway)
@@ -210,6 +242,7 @@ func (p *Proxy) serveImage(w http.ResponseWriter, r *http.Request, u, ct string)
 	}
 	_ = os.WriteFile(base, img, 0o600)
 	_ = os.WriteFile(base+".ct", []byte(ct), 0o600)
+	p.maybePrune()
 	p.respond(w, ct, img)
 }
 
@@ -239,6 +272,7 @@ func (p *Proxy) serveMedia(w http.ResponseWriter, r *http.Request, u, ct string)
 
 	h := w.Header()
 	h.Set("Content-Type", ct)
+	setSafeHeaders(h, ct)
 	h.Set("Accept-Ranges", "bytes")
 	if cr := resp.Header.Get("Content-Range"); cr != "" {
 		h.Set("Content-Range", cr)
@@ -251,8 +285,52 @@ func (p *Proxy) serveMedia(w http.ResponseWriter, r *http.Request, u, ct string)
 	_, _ = io.Copy(w, resp.Body)
 }
 
+// maybePrune starts a background prune every pruneEvery cache writes (and on
+// the first one, so a long-running instance with an old cache is cleaned soon
+// after start). Only one pass runs at a time.
+func (p *Proxy) maybePrune() {
+	if p.writes.Add(1)%pruneEvery != 1 {
+		return
+	}
+	if !p.pruning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer p.pruning.Store(false)
+		if n, err := p.Prune(time.Now().Add(-cacheMaxAge)); err != nil {
+			p.log.Warn("imgproxy prune", "err", err)
+		} else if n > 0 {
+			p.log.Info("imgproxy prune", "removed", n)
+		}
+	}()
+}
+
+// Prune deletes cached images (and their .ct sidecars) last written before
+// cutoff. It returns how many files were removed.
+func (p *Proxy) Prune(cutoff time.Time) (int, error) {
+	entries, err := os.ReadDir(p.dir)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if os.Remove(filepath.Join(p.dir, e.Name())) == nil {
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (p *Proxy) respond(w http.ResponseWriter, ct string, img []byte) {
 	w.Header().Set("Content-Type", ct)
+	setSafeHeaders(w.Header(), ct)
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(img)

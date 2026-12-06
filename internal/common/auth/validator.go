@@ -31,6 +31,12 @@ import (
 const (
 	positiveTTL = 5 * time.Minute
 	negativeTTL = 30 * time.Second
+
+	// maxCacheEntries bounds the cache. Every distinct failed credential used
+	// to add an entry that was never removed (expired entries were only
+	// overwritten by the same key), so an unauthenticated client sending
+	// random Basic headers grew the map without limit.
+	maxCacheEntries = 10000
 )
 
 // Credential: exactly one of the two forms.
@@ -163,9 +169,35 @@ func (v *GraphValidator) store(key string, u *User, negative bool) {
 	if negative {
 		ttl = negativeTTL
 	}
+	now := time.Now()
 	v.st.mu.Lock()
-	v.st.cache[key] = cacheEntry{user: u, negative: negative, expiry: time.Now().Add(ttl)}
+	if _, exists := v.st.cache[key]; !exists && len(v.st.cache) >= maxCacheEntries {
+		v.st.evictLocked(now)
+	}
+	v.st.cache[key] = cacheEntry{user: u, negative: negative, expiry: now.Add(ttl)}
 	v.st.mu.Unlock()
+}
+
+// evictLocked makes room in a full cache: expired entries first, then the
+// negative ones (cheap to recompute, and the ones an attacker can mint), and
+// as a last resort everything. Callers hold st.mu.
+func (st *validatorState) evictLocked(now time.Time) {
+	for k, e := range st.cache {
+		if now.After(e.expiry) {
+			delete(st.cache, k)
+		}
+	}
+	if len(st.cache) < maxCacheEntries {
+		return
+	}
+	for k, e := range st.cache {
+		if e.negative {
+			delete(st.cache, k)
+		}
+	}
+	if len(st.cache) >= maxCacheEntries {
+		clear(st.cache)
+	}
 }
 
 // graphMe: fields of GET /graph/v1.0/me that we use.

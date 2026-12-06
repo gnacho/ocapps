@@ -83,6 +83,36 @@ expect "the backup keeps the version it replaced" "1.0.0" "$(python3 -c 'import 
 backups_in_script=$(grep -c 'backup_app "' "$here/extensions-updater.sh" || true)
 expect "only install_archive takes backups" "1" "$backups_in_script"
 
+# --- download verification -------------------------------------------------
+# curl is stubbed: it copies $FAKE_ASSET to the -o destination.
+curl() {
+    local dest="" prev=""
+    for a in "$@"; do
+        [ "$prev" = "-o" ] && dest=$a
+        prev=$a
+    done
+    cp "$FAKE_ASSET" "$dest"
+}
+FAKE_ASSET="$work/asset.zip"
+make_zip "$FAKE_ASSET" "3.0.0"
+good="sha256:$(sha256sum "$FAKE_ASSET" | cut -d' ' -f1)"
+if download_verified "https://example.invalid/a.zip" "$work/dl1" "$good" 2>/dev/null; then
+    ok "matching digest is accepted"
+else
+    bad "matching digest is accepted"
+fi
+if download_verified "https://example.invalid/a.zip" "$work/dl2" "sha256:0000" 2>/dev/null; then
+    bad "mismatching digest is rejected"
+else
+    ok "mismatching digest is rejected"
+fi
+if OCAPPS_EXT_REQUIRE_DIGEST=1 download_verified "https://example.invalid/a.zip" "$work/dl3" "-" 2>/dev/null; then
+    bad "missing digest is rejected when required"
+else
+    ok "missing digest is rejected when required"
+fi
+unset -f curl
+
 if [ "$failures" -gt 0 ]; then
     printf '\n%s test(s) failed\n' "$failures" >&2
     exit 1

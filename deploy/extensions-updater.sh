@@ -80,9 +80,11 @@ write_stamp() {
     [ "$(head -n1 "$file" 2>/dev/null)" = "$2" ] || die "cannot write the stamp for $1"
 }
 
-# Prints "<tag> <url>" of the newest release carrying an asset that matches the
-# app regex. Releases with a different asset (e.g. the collector binaries in
-# the same repo) are skipped by matching on the asset name.
+# Prints "<tag> <url> <digest>" of the newest published, non-prerelease
+# release carrying an asset that matches the app regex. Releases with a
+# different asset (e.g. the collector binaries in the same repo) are skipped by
+# matching on the asset name. <digest> is GitHub's "sha256:<hex>" for the asset
+# ("-" when the API does not report one).
 latest_release() {
     local repo=$1 re=$2
     local url="https://api.github.com/repos/$repo/releases?per_page=25"
@@ -94,14 +96,40 @@ pattern = re.compile(os.environ["RE"])
 releases = json.load(sys.stdin)
 releases.sort(key=lambda r: r.get("published_at") or "", reverse=True)
 for rel in releases:
-    if rel.get("draft"):
+    if rel.get("draft") or rel.get("prerelease"):
         continue
     for asset in rel.get("assets") or []:
         if pattern.match(asset.get("name", "")):
-            print(rel["tag_name"], asset["browser_download_url"])
+            print(rel["tag_name"], asset["browser_download_url"], asset.get("digest") or "-")
             sys.exit(0)
 sys.exit(1)
 ' || return 1
+}
+
+# download_verified <url> <dest> <digest>: downloads the asset and checks it
+# against the sha256 digest GitHub reports for it. This script runs as root and
+# unpacks the archive into the web server's apps dir, so a truncated or
+# tampered download must never be installed. Without a digest (old API
+# answers) it warns, or fails when OCAPPS_EXT_REQUIRE_DIGEST=1.
+download_verified() {
+    local url=$1 dest=$2 digest=${3:--} got
+    curl -sSfL --proto '=https' --max-time 300 -o "$dest" "$url" || return 1
+    case "$digest" in
+        sha256:*)
+            got=$(sha256sum "$dest" | cut -d' ' -f1)
+            if [ "sha256:$got" != "$digest" ]; then
+                printf 'checksum mismatch for %s: expected %s, got sha256:%s\n' "$url" "$digest" "$got" >&2
+                return 1
+            fi
+            ;;
+        *)
+            if [ "${OCAPPS_EXT_REQUIRE_DIGEST:-0}" = 1 ]; then
+                printf 'no digest reported for %s and OCAPPS_EXT_REQUIRE_DIGEST=1\n' "$url" >&2
+                return 1
+            fi
+            printf 'warning: no digest reported for %s, installing unverified\n' "$url" >&2
+            ;;
+    esac
 }
 
 check_asset_path() {
@@ -252,14 +280,15 @@ cmd_install() {
     re=$(printf '%s' "$meta" | sed -n 2p)
     local out
     out=$(latest_release "$repo" "$re") || die "no release for $id in $repo"
-    local latest_tag=${out%% *} url=${out#* }
+    local latest_tag url digest
+    read -r latest_tag url digest <<<"$out"
     if [ -n "$tag" ]; then
         [ "$tag" = "$latest_tag" ] || die "only the latest release is supported ($latest_tag)"
     fi
     banner "installing $id $latest_tag from $repo"
     local tmp
     tmp=$(mktemp)
-    curl -sSfL --max-time 300 -o "$tmp" "$url"
+    download_verified "$url" "$tmp" "$digest" || { rm -f "$tmp"; die "download of $id failed verification"; }
     install_archive "$id" "$tmp" "$latest_tag"
     rm -f "$tmp"
     ensure_apps_yaml "$id"
@@ -269,7 +298,7 @@ cmd_install() {
 
 cmd_update() {
     require_root
-    local dry=0 force=0 id repo re out tag url stamp ids=() changed=() backups=()
+    local dry=0 force=0 id repo re out tag url digest stamp ids=() changed=() backups=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --dry-run) dry=1 ;;
@@ -293,8 +322,7 @@ cmd_update() {
             banner "$id: no release found, skipped"
             continue
         fi
-        tag=${out%% *}
-        url=${out#* }
+        read -r tag url digest <<<"$out"
         if [ "$stamp" = "release:$tag" ]; then
             banner "$id: up to date ($tag)"
             continue
@@ -310,7 +338,11 @@ cmd_update() {
         fi
         local tmp
         tmp=$(mktemp)
-        curl -sSfL --max-time 300 -o "$tmp" "$url"
+        if ! download_verified "$url" "$tmp" "$digest"; then
+            rm -f "$tmp"
+            banner "$id: download failed verification, skipped"
+            continue
+        fi
         install_archive "$id" "$tmp" "$tag"
         backups+=("$id:$LAST_BACKUP")
         rm -f "$tmp"

@@ -127,3 +127,30 @@ func newHubPost(t *testing.T, e *testEnv, feedID int64, bodyXML, sig string) *ht
 	}
 	return req
 }
+
+// TestWebSubDeliveryWithoutSecretIsRejected: a hub that was discovered but
+// never subscribed (no secret yet) must not accept unsigned content.
+func TestWebSubDeliveryWithoutSecretIsRejected(t *testing.T) {
+	e := newTestEnv(t, &fakeFetcher{})
+	feedURL := "https://hub.example/feed.xml"
+	_, body := e.do(t, "POST", "/feeds", e.user, e.pass, map[string]string{"url": feedURL})
+	var feedResp struct {
+		Feeds []struct{ ID int64 }
+	}
+	decode(t, body, &feedResp)
+	if len(feedResp.Feeds) != 1 {
+		t.Fatalf("feed not created: %s", body)
+	}
+	feedID := feedResp.Feeds[0].ID
+	if err := e.srv.store.UpsertWebSub(feedID, "https://hub.example/hub", feedURL); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := e.client.Do(newHubPost(t, e, feedID, hubRSS, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != 403 {
+		t.Fatalf("unsigned delivery without a subscription: got %d, want 403", resp.StatusCode)
+	}
+}

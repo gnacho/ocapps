@@ -129,7 +129,7 @@ func Parse(body []byte) (*store.Feed, []store.NewItem, error) {
 	f := &store.Feed{
 		URL:   parsed.FeedLink,
 		Title: strings.TrimSpace(parsed.Title),
-		Link:  websiteLink(parsed),
+		Link:  privacy.WebURL(websiteLink(parsed)),
 		Added: time.Now().Unix(),
 		Hub:   hubFromBody(body),
 	}
@@ -159,17 +159,19 @@ func Parse(body []byte) (*store.Feed, []store.NewItem, error) {
 		ni := store.NewItem{
 			GUID:     guid,
 			GUIDHash: hashGUID(guid),
-			URL:      it.Link,
+			URL:      itemLink(f.Link, it.Link),
 			Title:    strings.TrimSpace(it.Title),
 			Author:   authorOf(it),
 			PubDate:  pubDate,
 			Body:     body,
 		}
 		if len(it.Enclosures) > 0 {
-			mime, link := it.Enclosures[0].Type, it.Enclosures[0].URL
-			ni.EnclosureMime, ni.EnclosureLink = &mime, &link
+			if link := privacy.WebURL(it.Enclosures[0].URL); link != "" {
+				mime := it.Enclosures[0].Type
+				ni.EnclosureMime, ni.EnclosureLink = &mime, &link
+			}
 		}
-		if thumb, ok := mediaExt(it, "thumbnail", "url"); ok {
+		if thumb, ok := mediaExt(it, "thumbnail", "url"); ok && privacy.WebURL(thumb) != "" {
 			ni.MediaThumbnail = &thumb
 		}
 		if desc, ok := mediaExt(it, "description", ""); ok {
@@ -181,6 +183,22 @@ func Parse(body []byte) (*store.Feed, []store.NewItem, error) {
 		items = append(items, ni)
 	}
 	return f, items, nil
+}
+
+// itemLink resolves a relative item link against the website link (some RSS
+// feeds ship "/post/1") and keeps it only if the result is http(s): a
+// javascript: or data: link would become a clickable href in every client.
+func itemLink(site, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if base, err := urlpkg.Parse(site); err == nil && site != "" {
+		if ref, err := urlpkg.Parse(raw); err == nil && !ref.IsAbs() {
+			raw = base.ResolveReference(ref).String()
+		}
+	}
+	return privacy.WebURL(raw)
 }
 
 // clusterKey groups the same story across several feeds: hash over the title
