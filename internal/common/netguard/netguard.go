@@ -12,11 +12,41 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"syscall"
 	"time"
 )
 
 // DefaultTimeout is the timeout of the SafeClient with no arguments.
 const DefaultTimeout = 30 * time.Second
+
+// extraBlocked are ranges the net.IP predicates do not cover but that must
+// never be reached from a server-side fetch: CGNAT (often the tailnet or the
+// provider's internal network), "this network", IETF protocol assignments,
+// benchmarking, reserved/broadcast, and the IPv6 translation prefixes that
+// embed an IPv4 (NAT64, 6to4, Teredo) and could tunnel to an internal host.
+var extraBlocked = mustCIDRs(
+	"0.0.0.0/8",
+	"100.64.0.0/10",
+	"192.0.0.0/24",
+	"198.18.0.0/15",
+	"240.0.0.0/4",
+	"64:ff9b::/96",
+	"64:ff9b:1::/48",
+	"2002::/16",
+	"2001::/32",
+)
+
+func mustCIDRs(cidrs ...string) []*net.IPNet {
+	out := make([]*net.IPNet, 0, len(cidrs))
+	for _, c := range cidrs {
+		_, n, err := net.ParseCIDR(c)
+		if err != nil {
+			panic(err)
+		}
+		out = append(out, n)
+	}
+	return out
+}
 
 // isBlockedIP decides whether an IP must not be reached (SSRF).
 func isBlockedIP(ip net.IP) bool {
@@ -29,12 +59,37 @@ func isBlockedIP(ip net.IP) bool {
 	}
 	// IPv4-mapped IPv6 (::ffff:a.b.c.d) -> analyze the underlying IPv4
 	if v4 := ip.To4(); v4 != nil {
-		return v4.IsLoopback() || v4.IsPrivate() || v4.IsLinkLocalUnicast() ||
-			v4.IsLinkLocalMulticast() || v4.IsUnspecified() || v4.IsMulticast()
+		if v4.IsLoopback() || v4.IsPrivate() || v4.IsLinkLocalUnicast() ||
+			v4.IsLinkLocalMulticast() || v4.IsUnspecified() || v4.IsMulticast() {
+			return true
+		}
+		ip = v4
 	}
-	// Cloud metadata (169.254.169.254) and the usual reserved ranges
-	// (already covered by IsLinkLocalUnicast for 169.254/16).
+	for _, n := range extraBlocked {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	// Cloud metadata (169.254.169.254) is covered by IsLinkLocalUnicast.
 	return false
+}
+
+// controlBlocked runs on the socket right before connect(2), with the address
+// that is ACTUALLY being dialed (already resolved). Checking here instead of
+// (only) before the dial closes the DNS rebinding window: a name that resolved
+// to a public IP during the check and to 127.0.0.1 a millisecond later is
+// still refused, because the dialer resolves again and this hook sees the
+// final IP. It also covers every redirect hop, since each one dials anew.
+func controlBlocked(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("invalid address %q: %w", address, err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || isBlockedIP(ip) {
+		return fmt.Errorf("blocked destination (SSRF): %s", address)
+	}
+	return nil
 }
 
 // CheckURL validates a URL before fetching it: only http/https and whose host
@@ -64,17 +119,19 @@ func CheckURL(u *url.URL) error {
 }
 
 // SafeTransport returns an http.Transport with SSRF protection and a
-// reasonable dial timeout.
+// reasonable dial timeout. The early resolution gives a clear error for names
+// that only point to internal addresses; the authoritative check is the
+// dialer Control hook (controlBlocked), which sees the IP really dialed.
 func SafeTransport() *http.Transport {
+	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: controlBlocked}
 	return &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			d := net.Dialer{Timeout: 10 * time.Second}
 			host, _, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, fmt.Errorf("invalid address %q: %w", addr, err)
 			}
-			if ips, err := net.LookupIP(host); err != nil {
+			if ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host); err != nil {
 				return nil, fmt.Errorf("resolve %q: %w", host, err)
 			} else {
 				for _, ip := range ips {
@@ -83,11 +140,12 @@ func SafeTransport() *http.Transport {
 					}
 				}
 			}
-			return d.DialContext(ctx, network, addr)
+			return dialer.DialContext(ctx, network, addr)
 		},
-		MaxIdleConns:        20,
-		IdleConnTimeout:     60 * time.Second,
-		TLSHandshakeTimeout: 10 * time.Second,
+		MaxIdleConns:          20,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 20 * time.Second,
 	}
 }
 
