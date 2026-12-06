@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -27,6 +28,7 @@ import (
 	_ "image/jpeg"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -213,7 +215,7 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 		//    Graph (§6.2). It only has an identity because the module
 		//    requires OCAPPS_PHOTOS_USER to be configured: it maps to the
 		//    legacy oc_id.
-		if s.cfg.Token != "" && (r.Header.Get("Authorization") == "Bearer "+s.cfg.Token || r.URL.Query().Get("token") == s.cfg.Token) {
+		if s.cfg.Token != "" && (constEq(r.Header.Get("Authorization"), "Bearer "+s.cfg.Token) || constEq(r.URL.Query().Get("token"), s.cfg.Token)) {
 			owner, err := s.provider.LegacyOwner(r.Context())
 			if err != nil {
 				s.log.Warn("static token: legacy owner not resolvable", "err", err)
@@ -541,6 +543,8 @@ func (s *Server) videoStream(w http.ResponseWriter, r *http.Request) {
 	if ct := hdr.Get("Content-Type"); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; media-src 'self'; sandbox")
 	w.Header().Set("Accept-Ranges", "bytes")
 	if cr := hdr.Get("Content-Range"); cr != "" {
 		w.Header().Set("Content-Range", cr)
@@ -667,9 +671,24 @@ func (s *Server) original(w http.ResponseWriter, r *http.Request) {
 	if ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
-	w.Header().Set("Cache-Control", "private, max-age=3600")
-	w.Header().Set("Content-Disposition", `inline; filename="`+a.Filename+`"`)
+	h := w.Header()
+	h.Set("Cache-Control", "private, max-age=3600")
+	// The original is whatever file sits in the user's drive (an SVG or an
+	// HTML renamed .jpg included) and it is served from the OpenCloud origin:
+	// never sniffed, never scriptable if opened as a document.
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox")
+	disp := "inline"
+	if strings.HasPrefix(strings.ToLower(ct), "image/svg") || !(strings.HasPrefix(ct, "image/") || strings.HasPrefix(ct, "video/")) {
+		disp = "attachment"
+	}
+	h.Set("Content-Disposition", mime.FormatMediaType(disp, map[string]string{"filename": a.Filename}))
 	_, _ = io.Copy(w, rc)
+}
+
+// constEq compares secrets in constant time.
+func constEq(got, want string) bool {
+	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
 func (s *Server) onThisDay(w http.ResponseWriter, r *http.Request) {

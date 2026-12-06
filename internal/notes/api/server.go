@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -290,10 +291,41 @@ func (s *Server) handleAttachmentDownload(w http.ResponseWriter, r *http.Request
 	}
 	defer func() { _ = rc.Close() }()
 
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	h := w.Header()
+	h.Set("Content-Type", ct)
+	h.Set("Content-Length", strconv.FormatInt(size, 10))
+	// Attachments are arbitrary user uploads served from the OpenCloud origin:
+	// an uploaded .html or .svg opened in the browser (directly or as a blob
+	// by a client) must not run script there. Images stay inline for the
+	// Markdown preview, everything else is a download.
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox")
+	if !inlineSafe(ct) {
+		h.Set("Content-Disposition", "attachment")
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, rc)
+}
+
+// inlineSafe: raster images and plain media can be shown inline. SVG, HTML,
+// XML and anything unknown are forced to download.
+func inlineSafe(ct string) bool {
+	ct = strings.ToLower(ct)
+	switch {
+	case strings.HasPrefix(ct, "image/svg"):
+		return false
+	case strings.HasPrefix(ct, "image/"), strings.HasPrefix(ct, "audio/"), strings.HasPrefix(ct, "video/"):
+		return true
+	}
+	return false
+}
+
+// xmlEscape escapes text for an XML element (the OCS user document is built
+// by hand, and the display name comes from the IdP).
+func xmlEscape(s string) string {
+	var b strings.Builder
+	_ = xml.EscapeText(&b, []byte(s))
+	return b.String()
 }
 
 // authenticate validates Basic/Bearer against the shared Graph validator. It
@@ -958,7 +990,7 @@ func (s *Server) handleUserInfo(w http.ResponseWriter, r *http.Request) {
   <id>%s</id>
   <displayname>%s</displayname>
  </data>
-</ocs>`, displayName, displayName)
+</ocs>`, xmlEscape(displayName), xmlEscape(displayName))
 
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	_, _ = fmt.Fprint(w, xml)
