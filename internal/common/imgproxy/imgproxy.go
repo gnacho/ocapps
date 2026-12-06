@@ -134,7 +134,7 @@ func (p *Proxy) Serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case strings.HasPrefix(ct, "image/"):
-		p.serveImage(w, r, u, ct)
+		p.serveImage(w, r, u)
 	case strings.HasPrefix(ct, "audio/"), strings.HasPrefix(ct, "video/"):
 		p.serveMedia(w, r, u, ct)
 	default:
@@ -204,7 +204,7 @@ func setSafeHeaders(h http.Header, ct string) {
 }
 
 // serveImage: image with on disk cache (original behavior).
-func (p *Proxy) serveImage(w http.ResponseWriter, r *http.Request, u, ct string) {
+func (p *Proxy) serveImage(w http.ResponseWriter, r *http.Request, u string) {
 	base := filepath.Join(p.dir, cachePath(u))
 	if cachedCT, err := os.ReadFile(base + ".ct"); err == nil {
 		if img, err := os.ReadFile(base); err == nil && strings.HasPrefix(string(cachedCT), "image/") {
@@ -228,14 +228,13 @@ func (p *Proxy) serveImage(w http.ResponseWriter, r *http.Request, u, ct string)
 		http.Error(w, "not available", http.StatusBadGateway)
 		return
 	}
-	ct2 := strings.ToLower(resp.Header.Get("Content-Type"))
-	if !strings.HasPrefix(ct2, "image/") {
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if !strings.HasPrefix(ct, "image/") {
 		http.Error(w, "not an image", http.StatusUnsupportedMediaType)
 		return
 	}
 	// Cache and serve the type of the body actually received, not the one the
 	// probe saw: a redirect or a different GET answer can change it.
-	ct = ct2
 	img, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes))
 	if err != nil || len(img) == 0 {
 		http.Error(w, "not available", http.StatusBadGateway)

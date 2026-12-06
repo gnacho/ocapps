@@ -679,7 +679,7 @@ func (s *Server) original(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox")
 	disp := "inline"
-	if strings.HasPrefix(strings.ToLower(ct), "image/svg") || !(strings.HasPrefix(ct, "image/") || strings.HasPrefix(ct, "video/")) {
+	if strings.HasPrefix(strings.ToLower(ct), "image/svg") || (!strings.HasPrefix(ct, "image/") && !strings.HasPrefix(ct, "video/")) {
 		disp = "attachment"
 	}
 	h.Set("Content-Disposition", mime.FormatMediaType(disp, map[string]string{"filename": a.Filename}))
