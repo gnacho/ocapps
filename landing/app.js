@@ -39,6 +39,9 @@
     document.querySelectorAll("[data-i18n-html]").forEach(function (el) {
       el.innerHTML = t(el.getAttribute("data-i18n-html"));
     });
+    document.querySelectorAll("[data-i18n-aria]").forEach(function (el) {
+      el.setAttribute("aria-label", t(el.getAttribute("data-i18n-aria")));
+    });
     document.querySelectorAll("[data-lang]").forEach(function (btn) {
       btn.setAttribute("aria-pressed", String(btn.getAttribute("data-lang") === lang));
     });
@@ -251,12 +254,26 @@
     }
   }
 
+  function initVideo() {
+    var video = document.getElementById("promo");
+    var button = document.querySelector(".video-play");
+    if (!video || !button) return;
+    button.addEventListener("click", function () {
+      var playing = video.play();
+      if (playing && playing.catch) playing.catch(function () { /* autoplay blocked */ });
+    });
+    video.addEventListener("play", function () { button.hidden = true; });
+    video.addEventListener("pause", function () { button.hidden = false; });
+    video.addEventListener("ended", function () { button.hidden = false; });
+  }
+
   function boot() {
     initLang();
     buildMarquee();
     translate();
     showApp("agenda", false);
     initTabs();
+    initVideo();
 
     if (!reduceMotion) {
       appTimer = window.setInterval(nextApp, 6000);

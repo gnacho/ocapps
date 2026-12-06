@@ -28,7 +28,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
-<link rel="stylesheet" href="styles.css?v=1">
+<link rel="stylesheet" href="styles.css?v=2">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -54,6 +54,18 @@
       "description": "Companion server for OpenCloud that serves News, Notes and Photos, with Agenda and Contacts over CalDAV and CardDAV.",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" },
       "isAccessibleForFree": true
+    },
+    {
+      "@type": "VideoObject",
+      "@id": "https://ocapps.cloudless.club/#video",
+      "name": "ocapps in 35 seconds",
+      "description": "Walkthrough of files, calendar, contacts, notes, news and photos in OpenCloud, with Agenda, Contacts, ocnews, ocnotes and ocphotos.",
+      "thumbnailUrl": "https://ocapps.cloudless.club/assets/video-poster.webp",
+      "uploadDate": "2026-12-06",
+      "duration": "PT35S",
+      "contentUrl": "https://ocapps.cloudless.club/assets/ocapps-720.mp4",
+      "embedUrl": "https://ocapps.cloudless.club/#video",
+      "inLanguage": "en"
     }
   ]
 }
@@ -178,6 +190,27 @@
     <div class="marquee" aria-hidden="true">
       <div class="marquee-track" id="marquee"></div>
     </div>
+
+    <section class="video-section" id="video">
+      <div class="wrap video-inner">
+        <div class="video-copy">
+          <p class="kicker kicker-purple" data-i18n="video.kicker">In 35 seconds</p>
+          <h2 class="section-title" data-i18n="video.title">The whole cloud, in one clip.</h2>
+          <p class="section-sub" data-i18n="video.sub">Files, calendar, contacts, notes, news and photos in a single walkthrough, with the real interface.</p>
+          <p class="video-note" data-i18n="video.note">Narrated in English.</p>
+        </div>
+        <div class="video-frame">
+          <video id="promo" poster="assets/video-poster.webp" controls playsinline preload="none" width="1280" height="720" aria-label="ocapps promo video: files, calendar, contacts, notes, news and photos" data-i18n-aria="video.label">
+            <source src="assets/ocapps-720.webm" type="video/webm">
+            <source src="assets/ocapps-720.mp4" type="video/mp4">
+            <p><a href="assets/ocapps-720.mp4" data-i18n="video.download">Download the video</a></p>
+          </video>
+          <button class="video-play" type="button" aria-label="Play the 35-second video" data-i18n-aria="video.play">
+            <svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5-11-6.5z"></path></svg>
+          </button>
+        </div>
+      </div>
+    </section>
 
     <section class="band" id="switch">
       <div class="wrap band-inner">
@@ -526,7 +559,7 @@
   </main>
 </div>
 
-<script src="i18n.js?v=1"></script>
-<script src="app.js?v=1"></script>
+<script src="i18n.js?v=2"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>

@@ -586,6 +586,79 @@ h1, h2, h3 { margin: 0; }
   background: var(--purple);
 }
 
+/* ---------- video ---------- */
+
+.video-section { padding: 64px 0 72px; }
+
+.video-inner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 48px;
+  align-items: center;
+}
+
+.video-copy { flex: 1 1 320px; min-width: 0; }
+.video-copy .section-title { margin-bottom: 12px; }
+
+.video-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 20px 0 0;
+  font-size: 14px;
+  color: var(--muted-2);
+}
+.video-note::before {
+  content: "EN";
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text);
+}
+
+.video-frame {
+  position: relative;
+  flex: 1.5 1 560px;
+  min-width: 0;
+  border-radius: 20px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45);
+  background: #05070f;
+}
+
+.video-frame video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  background: #05070f;
+}
+
+.video-play {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  display: grid;
+  place-items: center;
+  width: 82px;
+  height: 82px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(167, 139, 250, 0.95);
+  color: #120b2b;
+  cursor: pointer;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  transition: transform 0.2s, background 0.2s;
+}
+.video-play:hover { transform: scale(1.06); background: #c4b5fd; }
+.video-play:focus-visible { outline: 3px solid #fff; outline-offset: 4px; }
+.video-play[hidden] { display: none; }
+
 /* ---------- switching ---------- */
 
 .band {
@@ -1079,6 +1152,8 @@ h1, h2, h3 { margin: 0; }
   .phone { display: none; }
   .band-inner { padding-top: 64px; padding-bottom: 64px; }
   .section { padding: 64px 0; }
+  .video-section { padding: 40px 0 48px; }
+  .video-inner { gap: 24px; }
   .cta { padding: 44px 22px; margin-bottom: 64px; }
   .panel-shot { flex-basis: 100%; }
   .panel-title { font-size: 30px; }
