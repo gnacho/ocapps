@@ -24,3 +24,18 @@ func TestRewriteImages(t *testing.T) {
 		t.Fatalf("the signature must be computed over the exact original URL: %s", out)
 	}
 }
+
+// A body must not be rewritten twice: the proxy would wrap its own URLs and the
+// client would paint the whole chain of images.
+func TestRewriteImagesTwiceKeepsOneImage(t *testing.T) {
+	e := newTestEnv(t, &fakeFetcher{})
+	in := `<p><img src="https://cdn.example/pic.webp"></p>`
+	once := e.srv.rewriteImages(in)
+	twice := e.srv.rewriteImages(once)
+	if once != twice {
+		t.Fatalf("rewriting twice changes the body:\n1: %s\n2: %s", once, twice)
+	}
+	if strings.Count(twice, "<img") != 1 {
+		t.Fatalf("images duplicated: %s", twice)
+	}
+}

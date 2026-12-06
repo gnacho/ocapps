@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ocapps: calendar, notes, news and photos for OpenCloud</title>
+<meta name="description" content="Companion server for OpenCloud: News, Notes and Photos in one Go binary, plus Agenda and Contacts over CalDAV and CardDAV. AGPL-3.0, no PHP, no cron.">
+<link rel="canonical" href="https://ocapps.cloudless.club/">
+<link rel="alternate" hreflang="en" href="https://ocapps.cloudless.club/">
+<link rel="alternate" hreflang="es" href="https://ocapps.cloudless.club/">
+<link rel="alternate" hreflang="x-default" href="https://ocapps.cloudless.club/">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#090d1a">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="ocapps">
+<meta property="og:title" content="ocapps: calendar, notes, news and photos for OpenCloud">
+<meta property="og:description" content="Files, calendar, contacts, notes, news and photos on a server you control. One Go binary for files, embedded SQLite for the apps, open standards everywhere.">
+<meta property="og:url" content="https://ocapps.cloudless.club/">
+<meta property="og:image" content="https://ocapps.cloudless.club/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="en">
+<meta property="og:locale:alternate" content="es">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="ocapps: calendar, notes, news and photos for OpenCloud">
+<meta name="twitter:description" content="Files, calendar, contacts, notes, news and photos on a server you control. Free software under AGPL-3.0.">
+<meta name="twitter:image" content="https://ocapps.cloudless.club/og.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
+<link rel="stylesheet" href="styles.css?v=4">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://ocapps.cloudless.club/#website",
+      "name": "ocapps",
+      "url": "https://ocapps.cloudless.club/",
+      "description": "Calendar, contacts, notes, news and photos for OpenCloud.",
+      "inLanguage": ["en", "es"]
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://ocapps.cloudless.club/#app",
+      "name": "ocapps",
+      "applicationCategory": "ProductivityApplication",
+      "operatingSystem": "Linux",
+      "url": "https://github.com/gnacho/ocapps",
+      "downloadUrl": "https://github.com/gnacho/ocapps/releases",
+      "codeRepository": "https://github.com/gnacho/ocapps",
+      "license": "https://www.gnu.org/licenses/agpl-3.0.html",
+      "description": "Companion server for OpenCloud that serves News, Notes and Photos, with Agenda and Contacts over CalDAV and CardDAV.",
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" },
+      "isAccessibleForFree": true
+    },
+    {
+      "@type": "VideoObject",
+      "@id": "https://ocapps.cloudless.club/#video",
+      "name": "ocapps in 35 seconds",
+      "description": "Walkthrough of files, calendar, contacts, notes, news and photos in OpenCloud, with Agenda, Contacts, ocnews, ocnotes and ocphotos.",
+      "thumbnailUrl": "https://ocapps.cloudless.club/assets/video-poster.webp",
+      "uploadDate": "2026-12-06",
+      "duration": "PT35S",
+      "contentUrl": "https://ocapps.cloudless.club/assets/ocapps-720.mp4",
+      "embedUrl": "https://ocapps.cloudless.club/#video",
+      "inLanguage": "en"
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<div class="bg" aria-hidden="true">
+  <div class="blob blob-1"></div>
+  <div class="blob blob-2"></div>
+  <div class="blob blob-3"></div>
+  <div class="blob blob-4"></div>
+  <div class="blob blob-5"></div>
+  <div class="blob blob-6"></div>
+  <div class="blob blob-7"></div>
+  <div class="dotgrid"></div>
+  <div class="ring ring-1"></div>
+  <div class="ring ring-2"></div>
+  <span class="spark" style="left:49%;top:15%;width:5px;height:5px;background:#f472b6;color:#f472b6;animation-duration:8s;animation-delay:5.6s"></span>
+  <span class="spark" style="left:81%;top:29%;width:4px;height:4px;background:#facc15;color:#facc15;animation-duration:13s;animation-delay:7.8s"></span>
+  <span class="spark" style="left:61%;top:77%;width:6px;height:6px;background:#facc15;color:#facc15;animation-duration:12s;animation-delay:3s"></span>
+  <span class="spark" style="left:25%;top:92%;width:3px;height:3px;background:#38bdf8;color:#38bdf8;animation-duration:8s;animation-delay:5.7s"></span>
+  <span class="spark" style="left:69%;top:66%;width:3px;height:3px;background:#4ade80;color:#4ade80;animation-duration:14s;animation-delay:2.9s"></span>
+  <span class="spark" style="left:11%;top:18%;width:3px;height:3px;background:#f472b6;color:#f472b6;animation-duration:13s;animation-delay:1.6s"></span>
+  <span class="spark" style="left:45%;top:22%;width:5px;height:5px;background:#facc15;color:#facc15;animation-duration:13s;animation-delay:0.4s"></span>
+  <span class="spark" style="left:87%;top:12%;width:3px;height:3px;background:#f472b6;color:#f472b6;animation-duration:12s;animation-delay:3.4s"></span>
+  <span class="spark" style="left:46%;top:79%;width:4px;height:4px;background:#facc15;color:#facc15;animation-duration:14s;animation-delay:0.7s"></span>
+  <span class="spark" style="left:13%;top:37%;width:3px;height:3px;background:#facc15;color:#facc15;animation-duration:8s;animation-delay:0.6s"></span>
+  <span class="spark" style="left:91%;top:42%;width:3px;height:3px;background:#f472b6;color:#f472b6;animation-duration:14s;animation-delay:2.8s"></span>
+  <span class="spark" style="left:51%;top:88%;width:6px;height:6px;background:#4ade80;color:#4ade80;animation-duration:7s;animation-delay:9.4s"></span>
+</div>
+
+<div class="page">
+  <header class="site-header">
+    <div class="wrap">
+    <nav class="nav" aria-label="Main">
+      <a class="brand" href="#top">
+        <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><rect x="1" y="1" width="32" height="32" rx="10" fill="none" stroke="#a78bfa" stroke-width="2"></rect><circle cx="13" cy="17" r="5" fill="none" stroke="#38bdf8" stroke-width="2"></circle><path d="M20 12v10M20 17h5" stroke="#4ade80" stroke-width="2" stroke-linecap="round"></path></svg>
+        ocapps
+      </a>
+      <div class="nav-right">
+        <div class="nav-links">
+          <a href="#switch" data-i18n="nav.switching">Switching</a>
+          <a href="#apps" data-i18n="nav.apps">Apps</a>
+          <a href="#photos" data-i18n="nav.photos">Photos</a>
+          <a href="#how" data-i18n="nav.how">How it works</a>
+        </div>
+        <div class="langs" role="group" aria-label="Language">
+          <button type="button" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" data-lang="es" aria-pressed="false">ES</button>
+        </div>
+        <a class="nav-github" href="https://github.com/gnacho/ocapps">GitHub</a>
+      </div>
+    </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="wrap hero" id="top">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="hero-copy">
+        <p class="badge" data-i18n="hero.badge">For people leaving Google, iCloud, OneDrive or Dropbox, or outgrowing Nextcloud</p>
+        <h1 class="hero-title" data-i18n-html="hero.title">One cloud.<br><span class="shine">Far fewer moving parts.</span></h1>
+        <p class="hero-sub" data-i18n="hero.sub">OpenCloud syncs your files from a single Go binary: no database, no PHP, no cron jobs. ocapps, Agenda and Contacts bring back everything else you would miss: calendar, contacts, notes, news and photos, all reachable from Android.</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="https://github.com/gnacho/ocapps" data-i18n="hero.cta">Get ocapps on GitHub</a>
+          <a class="btn btn-outline" href="#switch" data-i18n="hero.cta2">Coming from another cloud?</a>
+        </div>
+        <div class="hero-meta">
+          <span data-i18n="hero.meta1">One binary for files</span>
+          <span data-i18n="hero.meta2">Embedded SQLite for apps</span>
+          <span>WebDAV · CalDAV · CardDAV</span>
+          <span>AGPL-3.0</span>
+        </div>
+      </div>
+
+      <div class="hero-visual">
+        <div class="browser">
+          <div class="browser-bar"><i></i><i></i><i></i><span class="browser-url">your-cloud.example/photos</span></div>
+          <div class="browser-body">
+            <div class="memories-head"><strong>Memories</strong><span>Timeline · Places · Albums</span></div>
+            <div class="memories-grid">
+              <div class="mem-card"><img src="assets/photo-01.webp" alt="Family building a sandcastle on the beach" width="820" height="820" fetchpriority="high"><div class="mem-cap"><strong>Summer by the sea</strong><span>Aug 2024</span></div></div>
+              <div class="mem-card"><img src="assets/photo-02.webp" alt="Girl blowing out birthday candles" width="820" height="820"><div class="mem-cap"><strong>Lia turns 5</strong><span>Mar 2025</span></div></div>
+              <div class="mem-card"><img src="assets/photo-08.webp" alt="Mother pulling two children on a sled in the snow" width="820" height="820"><div class="mem-cap"><strong>Snow days</strong><span>Jan 2025</span></div></div>
+            </div>
+            <p class="month-label" data-i18n="hero.month">December 2026</p>
+            <div class="mini-grid">
+              <img src="assets/photo-03.webp" alt="" width="820" height="820" loading="lazy">
+              <img src="assets/photo-04.webp" alt="" width="820" height="820" loading="lazy">
+              <img src="assets/photo-05.webp" alt="" width="820" height="820" loading="lazy">
+              <img src="assets/photo-06.webp" alt="" width="820" height="820" loading="lazy">
+              <img src="assets/photo-07.webp" alt="" width="820" height="820" loading="lazy">
+              <img src="assets/photo-09.webp" alt="" width="820" height="820" loading="lazy">
+              <img src="assets/photo-10.webp" alt="" width="820" height="820" loading="lazy">
+              <img src="assets/photo-01.webp" alt="" width="820" height="820" loading="lazy">
+              <img src="assets/photo-02.webp" alt="" width="820" height="820" loading="lazy">
+              <img src="assets/photo-08.webp" alt="" width="820" height="820" loading="lazy">
+              <img src="assets/photo-05.webp" alt="" width="820" height="820" loading="lazy">
+              <img src="assets/photo-04.webp" alt="" width="820" height="820" loading="lazy">
+            </div>
+          </div>
+        </div>
+        <div class="phone" aria-hidden="true">
+          <div class="phone-screen">
+            <div class="phone-head"><i></i>Photos</div>
+            <div class="phone-hero" id="heroSlides">
+              <img class="phone-slide is-active" src="assets/photo-01.webp" alt="" width="820" height="820">
+              <img class="phone-slide" src="assets/photo-03.webp" alt="" width="820" height="820">
+              <img class="phone-slide" src="assets/photo-05.webp" alt="" width="820" height="820">
+              <div class="phone-caption"><strong data-i18n="hero.onthisday">On this day</strong><span id="heroSub">2 years ago · Costa Brava</span></div>
+            </div>
+            <div class="phone-thumbs">
+              <img src="assets/photo-04.webp" alt="" width="820" height="820">
+              <img src="assets/photo-06.webp" alt="" width="820" height="820">
+              <img src="assets/photo-09.webp" alt="" width="820" height="820">
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="marquee" aria-hidden="true">
+      <div class="marquee-track" id="marquee"></div>
+    </div>
+
+    <section class="video-section" id="video">
+      <div class="wrap">
+        <div class="video-frame">
+          <video id="promo" poster="assets/video-poster.webp" controls playsinline preload="none" width="1280" height="720" aria-label="ocapps promo video: files, calendar, contacts, notes, news and photos" data-i18n-aria="video.label">
+            <source src="assets/ocapps-720.webm" type="video/webm">
+            <source src="assets/ocapps-720.mp4" type="video/mp4">
+            <p><a href="assets/ocapps-720.mp4" data-i18n="video.download">Download the video</a></p>
+          </video>
+          <button class="video-play" type="button" aria-label="Play the 35-second video" data-i18n-aria="video.play">
+            <svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5-11-6.5z"></path></svg>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section class="band" id="switch">
+      <div class="wrap band-inner">
+        <div class="reveal">
+          <p class="kicker kicker-blue" data-i18n="switch.kicker">Switching</p>
+          <h2 class="section-title" data-i18n="switch.title">Where are you coming from?</h2>
+          <p class="section-sub" data-i18n="switch.sub">Every app you rely on has a counterpart, and they all speak open standards, so your phone and desktop clients keep working.</p>
+        </div>
+        <div class="tabs" role="tablist" aria-label="Choose where you are coming from" id="switchTabs"></div>
+        <div class="switch-grid">
+          <div class="rows" id="switchRows">
+            <div class="row">
+              <div class="row-from">Google Drive</div>
+              <svg class="row-arrow" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>
+              <div class="row-to"><strong style="color:#c4b5fd">OpenCloud</strong><span>File sync for desktop and phone, sharing links, spaces for teams.</span></div>
+            </div>
+            <div class="row">
+              <div class="row-from">Google Calendar</div>
+              <svg class="row-arrow" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>
+              <div class="row-to"><strong style="color:#fb923c">Agenda</strong><span>Recurring events, invitees and iCal subscriptions over CalDAV.</span></div>
+            </div>
+            <div class="row">
+              <div class="row-from">Google Contacts</div>
+              <svg class="row-arrow" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>
+              <div class="row-to"><strong style="color:#f472b6">Contacts</strong><span>Plain CardDAV, synced to Android with DAVx⁵.</span></div>
+            </div>
+            <div class="row">
+              <div class="row-from">Google Keep</div>
+              <svg class="row-arrow" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>
+              <div class="row-to"><strong style="color:#facc15">ocnotes</strong><span>Markdown notes with live preview, categories and favorites.</span></div>
+            </div>
+            <div class="row">
+              <div class="row-from">Google Photos</div>
+              <svg class="row-arrow" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>
+              <div class="row-to"><strong style="color:#4ade80">ocphotos</strong><span>Timeline, On this day, map and albums over your own files.</span></div>
+            </div>
+            <div class="row">
+              <div class="row-from">Google News</div>
+              <svg class="row-arrow" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>
+              <div class="row-to"><strong style="color:#38bdf8">ocnews</strong><span>An RSS reader you control: folders, stars, full-text articles.</span></div>
+            </div>
+          </div>
+          <aside class="drops" id="switchDrops">
+            <h3>What you leave behind</h3>
+            <div class="drop"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 12l5 5L19 7"></path></svg>Your files and photos on someone else's servers</div>
+            <div class="drop"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 12l5 5L19 7"></path></svg>Storage plans tied to one account</div>
+            <div class="drop"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 12l5 5L19 7"></path></svg>Apps that only work inside one vendor's ecosystem</div>
+            <div class="drop"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 12l5 5L19 7"></path></svg>Export marathons every time you want out</div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="apps">
+      <div class="wrap">
+        <div class="reveal">
+          <p class="kicker kicker-purple" data-i18n="apps.kicker">The apps</p>
+          <h2 class="section-title" data-i18n="apps.title">Inside OpenCloud. In your pocket.</h2>
+          <p class="section-sub" data-i18n="apps.sub">Each app lives in the OpenCloud web interface, with your OpenCloud login. On Android, News, Notes and Photos have native apps; Agenda and Contacts sync through DAVx⁵.</p>
+        </div>
+
+        <div class="app-tabs" role="tablist" aria-label="Apps" id="appTabs">
+          <button class="app-tab" type="button" role="tab" data-app="agenda" aria-selected="true" aria-controls="panel-agenda"><span data-i18n="apps.tab.agenda">Agenda</span></button>
+          <button class="app-tab" type="button" role="tab" data-app="contacts" aria-selected="false" aria-controls="panel-contacts"><span data-i18n="apps.tab.contacts">Contacts</span></button>
+          <button class="app-tab" type="button" role="tab" data-app="news" aria-selected="false" aria-controls="panel-news"><span data-i18n="apps.tab.news">News</span></button>
+          <button class="app-tab" type="button" role="tab" data-app="notes" aria-selected="false" aria-controls="panel-notes"><span data-i18n="apps.tab.notes">Notes</span></button>
+          <button class="app-tab" type="button" role="tab" data-app="photos" aria-selected="false" aria-controls="panel-photos"><span data-i18n="apps.tab.photos">Photos</span></button>
+        </div>
+
+        <div class="panel is-active" id="panel-agenda" role="tabpanel" style="--dot: var(--orange)">
+          <div class="panel-copy">
+            <p class="panel-kicker" style="color:var(--orange)">Agenda · opencloud-agenda</p>
+            <h3 class="panel-title" data-i18n="apps.agenda.title">Your calendar, in your cloud.</h3>
+            <ul class="points">
+              <li data-i18n="apps.agenda.p1">A calendar app right inside OpenCloud, backed by davcloud</li>
+              <li data-i18n="apps.agenda.p2">Recurring events with exceptions, time zones, invitees and iCal subscriptions</li>
+              <li data-i18n="apps.agenda.p3">Standard CalDAV, so Thunderbird, iPhone and macOS work too</li>
+            </ul>
+            <p class="mobile-chip"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"></rect><path d="M11 18h2"></path></svg><span data-i18n="apps.agenda.mobile">On Android with DAVx⁵</span></p>
+          </div>
+          <div class="panel-shot">
+            <div class="browser-bar"><i></i><i></i><i></i><span class="browser-url">your-cloud.example/agenda</span></div>
+            <div class="screen">
+              <div class="side">
+                <p class="side-title" data-i18n="apps.agenda.calendars">CALENDARS</p>
+                <div class="side-item is-on"><span style="color:var(--orange)">●</span> <span data-i18n="apps.agenda.cal1">Family</span></div>
+                <div class="side-item"><span style="color:var(--blue)">●</span> <span data-i18n="apps.agenda.cal2">Work</span></div>
+                <div class="side-item"><span style="color:var(--green)">●</span> <span data-i18n="apps.agenda.cal3">Birthdays</span></div>
+              </div>
+              <div class="cal">
+                <div class="cal-head"><strong data-i18n="apps.agenda.month">December 2026</strong><span data-i18n="apps.agenda.view">Month</span></div>
+                <div class="cal-grid">
+                  <div class="dow" data-i18n="dow.mon">Mon</div><div class="dow" data-i18n="dow.tue">Tue</div><div class="dow" data-i18n="dow.wed">Wed</div><div class="dow" data-i18n="dow.thu">Thu</div><div class="dow" data-i18n="dow.fri">Fri</div><div class="dow" data-i18n="dow.sat">Sat</div><div class="dow" data-i18n="dow.sun">Sun</div>
+                  <div class="day is-mute"></div><div class="day"><b>1</b></div><div class="day"><b>2</b><span class="ev ev-b" data-i18n="apps.agenda.ev1">Sprint review</span></div><div class="day"><b>3</b></div><div class="day"><b>4</b><span class="ev ev-o" data-i18n="apps.agenda.ev2">Dentist</span></div><div class="day"><b>5</b></div><div class="day"><b>6</b></div>
+                  <div class="day"><b>7</b></div><div class="day"><b>8</b><span class="ev ev-g" data-i18n="apps.agenda.ev3">Lia's birthday</span></div><div class="day"><b>9</b></div><div class="day"><b>10</b></div><div class="day"><b>11</b></div><div class="day"><b>12</b><span class="ev ev-y" data-i18n="apps.agenda.ev4">Trip to Gijón</span></div><div class="day"><b>13</b></div>
+                  <div class="day"><b>14</b></div><div class="day"><b>15</b><span class="ev ev-b" data-i18n="apps.agenda.ev5">1:1 Marco</span></div><div class="day"><b>16</b></div><div class="day"><b>17</b></div><div class="day is-today"><b>18</b><span class="ev ev-o" data-i18n="apps.agenda.ev6">Family lunch</span></div><div class="day"><b>19</b></div><div class="day"><b>20</b></div>
+                  <div class="day"><b>21</b></div><div class="day"><b>22</b></div><div class="day"><b>23</b></div><div class="day"><b>24</b></div><div class="day"><b>25</b></div><div class="day"><b>26</b></div><div class="day"><b>27</b></div>
+                  <div class="day"><b>28</b></div><div class="day"><b>29</b></div><div class="day"><b>30</b></div><div class="day"><b>31</b></div><div class="day is-mute"></div><div class="day is-mute"></div><div class="day is-mute"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel" id="panel-contacts" role="tabpanel" style="--dot: var(--pink)">
+          <div class="panel-copy">
+            <p class="panel-kicker" style="color:var(--pink)">Contacts · opencloud-contacts</p>
+            <h3 class="panel-title" data-i18n="apps.contacts.title">Every address book, one place.</h3>
+            <ul class="points">
+              <li data-i18n="apps.contacts.p1">Address books inside OpenCloud, backed by davcloud</li>
+              <li data-i18n="apps.contacts.p2">Plain vCards over CardDAV: nothing proprietary to export later</li>
+              <li data-i18n="apps.contacts.p3">Built into iPhone and macOS; DAVx⁵ on Android</li>
+            </ul>
+            <p class="mobile-chip"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"></rect><path d="M11 18h2"></path></svg><span data-i18n="apps.contacts.mobile">On Android with DAVx⁵</span></p>
+          </div>
+          <div class="panel-shot">
+            <div class="browser-bar"><i></i><i></i><i></i><span class="browser-url">your-cloud.example/contacts</span></div>
+            <div class="screen">
+              <div class="side">
+                <p class="side-title" data-i18n="apps.contacts.books">ADDRESS BOOKS</p>
+                <div class="side-item is-on" style="background:rgba(244,114,182,.14)" data-i18n="apps.contacts.all">All contacts</div>
+                <div class="side-item" data-i18n="apps.contacts.family">Family</div>
+                <div class="side-item" data-i18n="apps.contacts.friends">Friends</div>
+                <div class="side-item" data-i18n="apps.contacts.work">Work</div>
+              </div>
+              <div class="screen-list">
+                <div class="person is-on"><span class="avatar">AR</span><div><strong>Anna Ruiz</strong><span data-i18n="apps.contacts.family">Family</span></div></div>
+                <div class="person"><span class="avatar" style="background:var(--blue)">MB</span><div><strong>Marco Bianchi</strong><span data-i18n="apps.contacts.friends">Friends</span></div></div>
+                <div class="person"><span class="avatar" style="background:var(--green)">LF</span><div><strong>Lucía Fernández</strong><span data-i18n="apps.contacts.work">Work</span></div></div>
+                <div class="person"><span class="avatar" style="background:var(--yellow)">TW</span><div><strong>Tom Walker</strong><span data-i18n="apps.contacts.friends">Friends</span></div></div>
+                <div class="person"><span class="avatar" style="background:var(--purple)">GC</span><div><strong>Grandma Carmen</strong><span data-i18n="apps.contacts.family">Family</span></div></div>
+              </div>
+              <div class="screen-detail">
+                <div class="big-avatar">AR</div>
+                <h4>Anna Ruiz</h4>
+                <p class="role" data-i18n="apps.contacts.family">Family</p>
+                <p class="field-label" data-i18n="apps.contacts.mobileLabel">Mobile</p>
+                <p class="field-value">+34 600 000 000</p>
+                <p class="field-label" data-i18n="apps.contacts.emailLabel">Email</p>
+                <p class="field-value">anna@example.com</p>
+                <p class="field-label" data-i18n="apps.contacts.bdayLabel">Birthday</p>
+                <p class="field-value" data-i18n="apps.contacts.bday">14 March</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel" id="panel-news" role="tabpanel" style="--dot: var(--blue)">
+          <div class="panel-copy">
+            <p class="panel-kicker" style="color:var(--blue)">ocnews</p>
+            <h3 class="panel-title" data-i18n="apps.news.title">Your feeds, without the tracking.</h3>
+            <ul class="points">
+              <li data-i18n="apps.news.p1">Folders, starred items and full-text articles</li>
+              <li data-i18n="apps.news.p2">Nextcloud News API: your usual clients just work</li>
+              <li data-i18n="apps.news.p3">Read on the web or on the go</li>
+            </ul>
+            <p class="mobile-chip"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"></rect><path d="M11 18h2"></path></svg><span data-i18n="apps.news.mobile">ocnews for Android, works offline</span></p>
+          </div>
+          <div class="panel-shot">
+            <div class="browser-bar"><i></i><i></i><i></i><span class="browser-url">your-cloud.example/news</span></div>
+            <div class="screen">
+              <div class="side">
+                <p class="side-title" data-i18n="apps.news.folders">FOLDERS</p>
+                <div class="side-item is-on" style="background:rgba(56,189,248,.14)" data-i18n="apps.news.all">All articles</div>
+                <div class="side-item" data-i18n="apps.news.starred">Starred</div>
+                <div class="side-item" data-i18n="apps.news.tech">Technology</div>
+                <div class="side-item" data-i18n="apps.news.design">Design</div>
+                <div class="side-item" data-i18n="apps.news.science">Science</div>
+              </div>
+              <div class="news-list">
+                <div class="news-item is-on"><strong data-i18n="apps.news.a1">A tiny RSS reader that keeps the web open</strong><span data-i18n="apps.news.a1meta">Technology · 2 h</span></div>
+                <div class="news-item"><strong data-i18n="apps.news.a2">The case for files you can read in ten years</strong><span data-i18n="apps.news.a2meta">Design · 5 h</span></div>
+                <div class="news-item"><strong data-i18n="apps.news.a3">How the new memory chips change laptops</strong><span data-i18n="apps.news.a3meta">Science · 8 h</span></div>
+                <div class="news-item"><strong data-i18n="apps.news.a4">Running your own cloud on a 5 W box</strong><span data-i18n="apps.news.a4meta">Technology · 1 d</span></div>
+              </div>
+              <div class="news-read">
+                <h4 data-i18n="apps.news.a1">A tiny RSS reader that keeps the web open</h4>
+                <p class="meta" data-i18n="apps.news.a1meta">Technology · 2 h</p>
+                <p data-i18n="apps.news.excerpt1">Feeds are still the cheapest way to follow a site without giving away a profile. No ranking, no recommendations, no reason to keep you scrolling.</p>
+                <p data-i18n="apps.news.excerpt2">Folders and stars are enough to keep a hundred sources in order, and a full-text view saves opening ten tabs.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel" id="panel-notes" role="tabpanel" style="--dot: var(--yellow)">
+          <div class="panel-copy">
+            <p class="panel-kicker" style="color:var(--yellow)">ocnotes</p>
+            <h3 class="panel-title" data-i18n="apps.notes.title">Markdown notes, everywhere.</h3>
+            <ul class="points">
+              <li data-i18n="apps.notes.p1">Live preview, categories and favorites</li>
+              <li data-i18n="apps.notes.p2">Nextcloud Notes API: works with Iotas too</li>
+              <li data-i18n="apps.notes.p3">Plain Markdown, never locked in</li>
+            </ul>
+            <p class="mobile-chip"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"></rect><path d="M11 18h2"></path></svg><span data-i18n="apps.notes.mobile">ocnotes for Android, works offline</span></p>
+          </div>
+          <div class="panel-shot">
+            <div class="browser-bar"><i></i><i></i><i></i><span class="browser-url">your-cloud.example/notes</span></div>
+            <div class="screen">
+              <div class="side">
+                <p class="side-title" data-i18n="apps.notes.notes">NOTES</p>
+                <div class="side-item is-on" style="background:rgba(250,204,21,.14)" data-i18n="apps.notes.n1">Trip to Asturias</div>
+                <div class="side-item" data-i18n="apps.notes.n2">Shopping list</div>
+                <div class="side-item" data-i18n="apps.notes.n3">Project ideas</div>
+                <div class="side-item" data-i18n="apps.notes.n4">Books 2027</div>
+              </div>
+              <div class="note-md"># Trip to Asturias
+- [x] Book the cottage
+- [x] Cares gorge hike
+- [ ] Cider house in Gijón</div>
+              <div class="note-preview">
+                <h4 data-i18n="apps.notes.n1">Trip to Asturias</h4>
+                <div><span class="tick">☑</span> <span data-i18n="apps.notes.t1">Book the cottage</span></div>
+                <div><span class="tick">☑</span> <span data-i18n="apps.notes.t2">Cares gorge hike</span></div>
+                <div><span class="cross">☐</span> <span data-i18n="apps.notes.t3">Cider house in Gijón</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel" id="panel-photos" role="tabpanel" style="--dot: var(--green)">
+          <div class="panel-copy">
+            <p class="panel-kicker" style="color:var(--green)">ocphotos</p>
+            <h3 class="panel-title" data-i18n="apps.photos.title">Every memory, one tap away.</h3>
+            <ul class="points">
+              <li data-i18n="apps.photos.p1">Memories: On this day, trips, birthdays</li>
+              <li data-i18n="apps.photos.p2">Timeline, map, albums and tags</li>
+              <li data-i18n="apps.photos.p3">Your files stay in OpenCloud</li>
+            </ul>
+            <p class="mobile-chip"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"></rect><path d="M11 18h2"></path></svg><span data-i18n="apps.photos.mobile">ocphotos for Android</span></p>
+          </div>
+          <div class="panel-shot">
+            <div class="browser-bar"><i></i><i></i><i></i><span class="browser-url">your-cloud.example/photos</span></div>
+            <div class="screen">
+              <div class="side">
+                <p class="side-title" data-i18n="apps.photos.photos">PHOTOS</p>
+                <div class="side-item is-on" style="background:rgba(74,222,128,.14)" data-i18n="apps.photos.memories">Memories</div>
+                <div class="side-item" data-i18n="apps.photos.timeline">Timeline</div>
+                <div class="side-item" data-i18n="apps.photos.places">Places</div>
+                <div class="side-item" data-i18n="apps.photos.albums">Albums</div>
+                <div class="side-item" data-i18n="apps.photos.tags">Tags</div>
+                <div class="side-item" data-i18n="apps.photos.dupes">Duplicates</div>
+              </div>
+              <div class="photo-panel">
+                <strong style="display:block;font-size:18px;margin-bottom:12px" data-i18n="hero.onthisday">On this day</strong>
+                <div class="memories-grid">
+                  <div class="mem-card" style="height:170px"><img src="assets/photo-09.webp" alt="Toddler taking first steps towards her parents" width="820" height="820" loading="lazy"><div class="mem-cap"><strong data-i18n="apps.photos.first">First steps</strong><span data-i18n="apps.photos.firstSub">3 years ago</span></div></div>
+                  <div class="mem-card" style="height:170px"><img src="assets/photo-01.webp" alt="Family building a sandcastle on the beach" width="820" height="820" loading="lazy"><div class="mem-cap"><strong>Costa Brava</strong><span data-i18n="apps.photos.costaSub">2 years ago</span></div></div>
+                  <div class="mem-card" style="height:170px"><img src="assets/photo-05.webp" alt="Couple taking a selfie in a colorful coastal town" width="820" height="820" loading="lazy"><div class="mem-cap"><strong>Cinque Terre</strong><span data-i18n="apps.photos.cinqueSub">1 year ago</span></div></div>
+                </div>
+                <p class="month-label" data-i18n="apps.photos.week">This week</p>
+                <div class="mini-grid" style="grid-template-columns:repeat(5,minmax(0,1fr))">
+                  <img src="assets/photo-06.webp" alt="" width="820" height="820" loading="lazy">
+                  <img src="assets/photo-04.webp" alt="" width="820" height="820" loading="lazy">
+                  <img src="assets/photo-07.webp" alt="" width="820" height="820" loading="lazy">
+                  <img src="assets/photo-03.webp" alt="" width="820" height="820" loading="lazy">
+                  <img src="assets/photo-10.webp" alt="" width="820" height="820" loading="lazy">
+                  <img src="assets/photo-02.webp" alt="" width="820" height="820" loading="lazy">
+                  <img src="assets/photo-08.webp" alt="" width="820" height="820" loading="lazy">
+                  <img src="assets/photo-01.webp" alt="" width="820" height="820" loading="lazy">
+                  <img src="assets/photo-09.webp" alt="" width="820" height="820" loading="lazy">
+                  <img src="assets/photo-05.webp" alt="" width="820" height="820" loading="lazy">
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="band" id="photos">
+      <div class="wrap band-inner">
+        <div class="reveal" style="display:flex;flex-wrap:wrap;gap:20px 60px;align-items:flex-end;margin-bottom:40px">
+          <div style="flex:1 1 460px">
+            <p class="kicker kicker-green">ocphotos</p>
+            <h2 class="section-title" style="margin-bottom:0" data-i18n="photos.title">Your memories, on your own disk.</h2>
+          </div>
+          <p class="section-sub" style="flex:1 1 380px;font-size:18px" data-i18n="photos.sub">Birthdays, first steps, the summer at the beach. ocphotos reads the pictures already in your OpenCloud space and builds a timeline, "On this day", places and albums. Your files stay exactly where they are.</p>
+        </div>
+        <div class="gallery">
+          <div class="g-item"><img src="assets/photo-01.webp" alt="Family building a sandcastle at sunset" width="820" height="820" loading="lazy"><div class="g-cap"><strong data-i18n="photos.g1">Summer by the sea</strong><span data-i18n="photos.g1sub">Aug 2024 · 214 photos</span></div></div>
+          <div class="g-item is-1"><img src="assets/photo-02.webp" alt="Girl blowing out birthday candles" width="820" height="820" loading="lazy"><div class="g-cap"><strong data-i18n="photos.g2">Lia turns 5</strong><span data-i18n="photos.g2sub">Mar 2025</span></div></div>
+          <div class="g-item is-1"><img src="assets/photo-04.webp" alt="Grandmother and granddaughter baking cookies" width="820" height="820" loading="lazy"></div>
+          <div class="g-item"><img src="assets/photo-08.webp" alt="Mother pulling two children on a sled in the snow" width="820" height="820" loading="lazy"><div class="g-cap"><strong data-i18n="photos.g3">Snow days</strong><span data-i18n="photos.g3sub">Jan 2025 · 96 photos</span></div></div>
+          <div class="g-item is-1"><img src="assets/photo-06.webp" alt="Two children jumping in autumn puddles" width="820" height="820" loading="lazy"></div>
+          <div class="g-item is-1"><img src="assets/photo-09.webp" alt="Toddler taking first steps towards her parents" width="820" height="820" loading="lazy"><div class="g-cap"><strong data-i18n="photos.g4">First steps</strong><span data-i18n="photos.g4sub">On this day · 2023</span></div></div>
+          <div class="g-item is-1"><img src="assets/photo-03.webp" alt="Father and son hiking by a mountain lake" width="820" height="820" loading="lazy"></div>
+          <div class="g-item is-1"><img src="assets/photo-07.webp" alt="Friends dining outdoors under string lights" width="820" height="820" loading="lazy"></div>
+          <div class="g-item is-1"><img src="assets/photo-05.webp" alt="Couple taking a selfie in a colorful coastal town" width="820" height="820" loading="lazy"></div>
+          <div class="g-item is-1"><img src="assets/photo-10.webp" alt="Lighthouse on a rocky coast at sunset" width="820" height="820" loading="lazy"></div>
+        </div>
+        <p class="g-note" data-i18n="photos.note">Sample photos are AI-generated; no real people are shown.</p>
+      </div>
+    </section>
+
+    <section class="section" id="how">
+      <div class="wrap">
+        <div class="reveal">
+          <p class="kicker kicker-orange" data-i18n="how.kicker">How it works</p>
+          <h2 class="section-title" style="margin-bottom:0" data-i18n="how.title">Switching, step by step.</h2>
+        </div>
+        <div class="steps">
+          <div class="step reveal">
+            <div class="step-n" style="--step:var(--purple)">1</div>
+            <h3 class="step-title" data-i18n="how.s1t">Run OpenCloud</h3>
+            <p class="step-text" data-i18n="how.s1">A single binary or container. Your files live on plain storage, with no database to set up.</p>
+          </div>
+          <div class="step reveal">
+            <div class="step-n" style="--step:var(--blue)">2</div>
+            <h3 class="step-title" data-i18n="how.s2t">Add the apps</h3>
+            <p class="step-text" data-i18n="how.s2">ocapps (News, Notes, Photos), Agenda and Contacts appear inside OpenCloud; davcloud stores calendars and contacts.</p>
+          </div>
+          <div class="step reveal">
+            <div class="step-n" style="--step:var(--yellow)">3</div>
+            <h3 class="step-title" data-i18n="how.s3t">Bring your data</h3>
+            <p class="step-text" data-i18n="how.s3">Export from Google Takeout or Nextcloud: calendars (.ics), contacts (.vcf), feeds (OPML), notes and photo folders.</p>
+          </div>
+          <div class="step reveal">
+            <div class="step-n" style="--step:var(--green)">4</div>
+            <h3 class="step-title" data-i18n="how.s4t">Connect your phone</h3>
+            <p class="step-text" data-i18n="how.s4">DAVx⁵ for calendar and contacts, plus the ocnews, ocnotes and ocphotos Android apps.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap">
+      <div class="cta reveal">
+        <h2 data-i18n="cta.title">Simplify your cloud.</h2>
+        <p data-i18n="cta.sub">Files, calendar, contacts, notes, news and photos, on a server you control. Free software, no account required.</p>
+        <div class="cta-actions">
+          <a class="btn btn-primary" href="https://github.com/gnacho/ocapps" data-i18n="cta.app">ocapps</a>
+          <a class="btn btn-outline" href="https://github.com/gnacho/opencloud-agenda" data-i18n="cta.agenda">Agenda</a>
+          <a class="btn btn-outline" href="https://github.com/gnacho/opencloud-contacts" data-i18n="cta.contacts">Contacts</a>
+          <a class="btn btn-outline" href="https://github.com/gnacho/davcloud">davcloud</a>
+          <a class="btn btn-outline" href="https://github.com/gnacho/ocnews-android" data-i18n="cta.news">ocnews for Android</a>
+          <a class="btn btn-outline" href="https://github.com/gnacho/ocnotes-android" data-i18n="cta.notes">ocnotes for Android</a>
+          <a class="btn btn-outline" href="https://github.com/gnacho/ocphotos-android" data-i18n="cta.photos">ocphotos for Android</a>
+        </div>
+      </div>
+      <footer class="footer">
+        <span data-i18n="footer.left">ocapps · free software under AGPL-3.0</span>
+        <span data-i18n="footer.right">An independent project built for OpenCloud.</span>
+      </footer>
+    </section>
+  </main>
+</div>
+
+<script src="i18n.js?v=4"></script>
+<script src="app.js?v=4"></script>
+</body>
+</html>

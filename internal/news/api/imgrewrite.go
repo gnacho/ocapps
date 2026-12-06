@@ -76,9 +76,23 @@ func (s *Server) rewriteImages(body string) string {
 		// the sanitized HTML stores entities in attributes (&amp;): the real
 		// URL that is signed and fetched is the unescaped one
 		u := html.UnescapeString(sub[1])
+		// a src that already points at our proxy is left alone: rewriting twice
+		// would chain proxy over proxy and the reader paints the whole chain
+		if isOwnProxyURL(u) {
+			return `src="` + u + `"`
+		}
 		return `src="` + Base + `/img?u=` + url.QueryEscape(u) +
 			`&amp;t=` + s.imgs.Sign(u) + `"`
 	})
+}
+
+// isOwnProxyURL detects the src that already came from this server.
+func isOwnProxyURL(u string) bool {
+	if !strings.HasPrefix(u, Base+"/img?") {
+		return false
+	}
+	q, err := url.Parse(u)
+	return err == nil && q.Path == Base+"/img"
 }
 
 // rewriteAll applies the proxy to all the items of a response: bodies
