@@ -71,12 +71,17 @@ func (s *Server) websubDelivery(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "read error", http.StatusBadRequest)
 		return
 	}
-	if sub.Secret != "" {
-		sig := r.Header.Get("X-Hub-Signature")
-		if !verifyHubSignature(sig, sub.Secret, body) {
-			http.Error(w, "bad signature", http.StatusUnauthorized)
-			return
-		}
+	// The scheduler always stores a secret before subscribing, so an unsigned
+	// delivery is never legitimate. A row with no secret (hub discovered, the
+	// subscription not made or failed) used to accept ANY unauthenticated POST
+	// as new articles for every subscriber of the feed.
+	if sub.Secret == "" {
+		http.Error(w, "not subscribed", http.StatusForbidden)
+		return
+	}
+	if !verifyHubSignature(r.Header.Get("X-Hub-Signature"), sub.Secret, body) {
+		http.Error(w, "bad signature", http.StatusUnauthorized)
+		return
 	}
 	if res := s.refresher.Ingest(r.Context(), feedID, body); res.Err != nil {
 		s.log.Warn("websub: ingestion failed", "feed", feedID, "err", res.Err)
