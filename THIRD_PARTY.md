@@ -42,12 +42,12 @@ proxy at build time.
 | `github.com/mmcdole/goxpp/v2` | v2.0.0 | MIT |
 | `github.com/remyoudompheng/bigfft` | v0.0.0-20230129092748-24d4a6f8daec | BSD-3-Clause |
 | `github.com/rwcarlsen/goexif` | v0.0.0-20190401152319-9e8de2bddbd4 | BSD-2-Clause |
-| `golang.org/x/crypto` | v0.58.0 | BSD-3-Clause |
+| `golang.org/x/crypto` | v0.60.0 | BSD-3-Clause |
 | `golang.org/x/image` | v0.46.0 | BSD-3-Clause |
-| `golang.org/x/net` | v0.62.0 | BSD-3-Clause |
-| `golang.org/x/sync` | v0.24.0 | BSD-3-Clause |
-| `golang.org/x/sys` | v0.49.0 | BSD-3-Clause |
-| `golang.org/x/text` | v0.43.0 | BSD-3-Clause |
+| `golang.org/x/net` | v0.64.0 | BSD-3-Clause |
+| `golang.org/x/sync` | v0.25.0 | BSD-3-Clause |
+| `golang.org/x/sys` | v0.50.0 | BSD-3-Clause |
+| `golang.org/x/text` | v0.44.0 | BSD-3-Clause |
 | `modernc.org/libc` | v1.75.7 | BSD-3-Clause |
 | `modernc.org/mathutil` | v1.7.1 | BSD-3-Clause |
 | `modernc.org/memory` | v1.12.1 | BSD-3-Clause |
