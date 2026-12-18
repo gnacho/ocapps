@@ -31,7 +31,7 @@ requests carry no cookies).
 
 ## Architecture
 
-A single Go module (`github.com/gnacho/ocapps`) with three application modules
+A single Go module (`github.com/gnacho/ocapps`) with four application modules
 on top of a shared base:
 
 ```
@@ -56,7 +56,9 @@ internal/
 │   └── webdav/        generalized WebDAV/Graph client
 ├── news/              News API v1-3 (/index.php/apps/news/api/v1-3/) + /api/me|users
 ├── notes/             Notes API v1/v1.4 + OCS (/ocs/v2.php/cloud/*)
-└── photos/            /ocphotos-api/api/* (multi-tenant via the host's OIDC Bearer)
+├── photos/            /ocphotos-api/api/* (multi-tenant via the host's OIDC Bearer)
+└── prm/               personal relationship state of the contacts app
+                      (/index.php/apps/prm/api/v1/), off by default
 ```
 
 Key decisions (SPEC): **D2** - three SQLite files
@@ -118,6 +120,45 @@ through the normal API.
 
 Everything keeps working with no stream consumer: the client simply gets no
 notices.
+
+## Personal relationship state (prm)
+
+`OCAPPS_PRM_ENABLED=true` adds `/index.php/apps/prm/api/v1/`, the backend of the
+[opencloud-contacts](https://github.com/gnacho/opencloud-contacts) address book
+for everything a vCard cannot hold: notes about a person, important dates,
+reminders, the encounters you log ("called her on Tuesday") and the tasks you
+owe them.
+
+The module **owns no contact**. Identity stays in CardDAV and each row points at
+a contact by address book path plus vCard UID, which has two consequences worth
+knowing before enabling it:
+
+- The address book keeps working as a plain address book. With the module off,
+  unreachable or returning 503, the app degrades to what it was and any other
+  CardDAV client keeps interoperating.
+- The server never reads CardDAV (it holds no credentials of yours). When a
+  contact is deleted from another client its state is left behind, so the app
+  sends the list of live UIDs to `POST orphans/scan` and purges explicitly. An
+  empty list is rejected: it is indistinguishable from a failed read, and
+  answering it would invite a full wipe.
+
+Every route takes `book` and `contact` as query parameters, authenticates with
+OpenCloud Basic user:app token like the rest of the binary, and scopes each row
+to the owner: two users sharing an address book path never see each other's
+notes.
+
+| Route | What it does |
+|---|---|
+| `notes`, `dates`, `reminders`, `activities`, `tasks` | CRUD of each collection for one contact |
+| `POST reminders/{id}/dismiss` | Acknowledges a reminder and advances it to its next occurrence |
+| `GET reminders/upcoming?book=` | What is due in a window (default: the next 30 days) |
+| `GET tasks/open?book=` | Open tasks across the address book |
+| `GET timeline?book=&contact=` | Notes, activities and completed tasks merged, newest first, keyset paginated |
+| `GET summary?book=` | Per contact: last activity, next reminder and counts, for the list view |
+| `GET contacts?book=`, `POST orphans/scan`, `POST orphans/purge`, `POST contacts/move` | Maintenance against what CardDAV actually holds |
+
+Data lives in `<OCAPPS_DATA_DIR>/prm/prm.db`, separate from the other modules
+(decision D2), so turning the module off leaves it untouched.
 
 ## Development quickstart
 
@@ -254,10 +295,11 @@ versions, up to 0.3.0) > default. Full table with legacy names and notes: SPEC
 |---|---|---|
 | `OCAPPS_OPENCLOUD_URL` | *(required with opencloud auth)* | OpenCloud server root |
 | `OCAPPS_LISTEN_ADDR` | `127.0.0.1:8077` | Single listener. Change it freely (see "Ports" below) |
-| `OCAPPS_DATA_DIR` | `/var/lib/ocapps` | Data root (`<dir>/{news,notes,photos}`) |
+| `OCAPPS_DATA_DIR` | `/var/lib/ocapps` | Data root (`<dir>/{news,notes,photos,prm}`) |
 | `OCAPPS_LOG_LEVEL` | `info` | `debug\|info\|warn\|error` |
 | `OCAPPS_AUTH_MODE` | `opencloud` | `opencloud` (Graph) \| `local` (bcrypt, news only) |
 | `OCAPPS_NEWS_ENABLED` / `OCAPPS_NOTES_ENABLED` / `OCAPPS_PHOTOS_ENABLED` | `true` | Disable a module without uninstalling |
+| `OCAPPS_PRM_ENABLED` | `false` | Personal relationship state for the contacts app (notes, important dates, reminders, activities and tasks attached to a CardDAV contact). Opt-in: an upgrade never exposes the namespace by itself |
 | `OCAPPS_NEWS_FEED_INTERVAL` | `15m` | Feed refresh (<= `MAX_GAP`) |
 | `OCAPPS_NEWS_MAX_GAP` | `6h` | Maximum gap before a resync |
 | `OCAPPS_NEWS_FETCH_TIMEOUT` | `20s` | HTTP timeout for feed downloads |

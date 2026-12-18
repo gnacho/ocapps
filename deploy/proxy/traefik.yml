@@ -28,7 +28,10 @@ http:
       # /api/me and /api/users: the extension's own API at the host ROOT
       # (settings and user management). Exact patterns: do NOT route a /api/
       # catch-all, as it would clash with any other /api/ on the host.
-      rule: "Host(`cloud.example.com`) && (PathPrefix(`/index.php/apps/news/`) || PathPrefix(`/index.php/apps/notes/`) || PathPrefix(`/ocs/`) || PathPrefix(`/ocphotos-api/`) || Path(`/api/me`) || PathPrefix(`/api/me/`) || Path(`/api/users`) || PathPrefix(`/api/users/`))"
+      # /index.php/apps/prm/: personal relationship state of the contacts
+      # app, only reachable with OCAPPS_PRM_ENABLED=true (with the module off
+      # the namespace is not registered and the request gets a 404).
+      rule: "Host(`cloud.example.com`) && (PathPrefix(`/index.php/apps/news/`) || PathPrefix(`/index.php/apps/notes/`) || PathPrefix(`/index.php/apps/prm/`) || PathPrefix(`/ocs/`) || PathPrefix(`/ocphotos-api/`) || Path(`/api/me`) || PathPrefix(`/api/me/`) || Path(`/api/users`) || PathPrefix(`/api/users/`))"
       service: ocapps
 
   services:

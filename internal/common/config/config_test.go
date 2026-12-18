@@ -16,7 +16,7 @@ var allVars = []string{
 	"OCAPPS_DATA_DIR", "OCNEWS_DATA_DIR", "OCNOTES_DATA_DIR", "DATA_DIR",
 	"OCAPPS_LOG_LEVEL", "OCNEWS_LOG_LEVEL",
 	"OCAPPS_AUTH_MODE", "OCNEWS_AUTH_MODE", "OCNOTES_AUTH_MODE",
-	"OCAPPS_NEWS_ENABLED", "OCAPPS_NOTES_ENABLED", "OCAPPS_PHOTOS_ENABLED",
+	"OCAPPS_NEWS_ENABLED", "OCAPPS_NOTES_ENABLED", "OCAPPS_PHOTOS_ENABLED", "OCAPPS_PRM_ENABLED",
 	"OCAPPS_NEWS_FETCH_TIMEOUT", "OCNEWS_FETCH_TIMEOUT",
 	"OCAPPS_NEWS_FEED_INTERVAL", "OCNEWS_FEED_INTERVAL",
 	"OCAPPS_NEWS_MAX_GAP", "OCNEWS_MAX_GAP",
@@ -166,8 +166,16 @@ func TestDefaults(t *testing.T) {
 	if !cfg.NewsEnabled || !cfg.NotesEnabled || !cfg.PhotosEnabled {
 		t.Error("default enabled must be true x3")
 	}
+	// prm is the exception: it is opt-in, so an existing deployment that
+	// upgrades does not suddenly expose a new namespace.
+	if cfg.PRMEnabled {
+		t.Error("prm must default to disabled")
+	}
 	// subdirs per module (§5.1)
-	for m, dir := range map[string]string{"news": cfg.NewsDataDir, "notes": cfg.NotesDataDir, "photos": cfg.PhotosDataDir} {
+	for m, dir := range map[string]string{
+		"news": cfg.NewsDataDir, "notes": cfg.NotesDataDir,
+		"photos": cfg.PhotosDataDir, "prm": cfg.PRMDataDir,
+	} {
 		if !strings.HasSuffix(dir, string([]byte{'/'})+m) {
 			t.Errorf("%sDataDir: %q", m, dir)
 		}
@@ -716,6 +724,24 @@ func TestModuleErrorsAreNotFatal(t *testing.T) {
 		merr := cfg.ModuleErr("photos")
 		if merr == nil || !strings.Contains(merr.Error(), "OCAPPS_PHOTOS_USERS") {
 			t.Fatalf("ModuleErr(photos): %v", merr)
+		}
+	})
+	t.Run("prm is turned on by its own flag", func(t *testing.T) {
+		base(t)
+		t.Setenv("OCAPPS_PRM_ENABLED", "true")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if !cfg.PRMEnabled {
+			t.Fatal("prm must be enabled")
+		}
+	})
+	t.Run("malformed prm flag is reported", func(t *testing.T) {
+		base(t)
+		t.Setenv("OCAPPS_PRM_ENABLED", "perhaps")
+		if _, err := Load(); err == nil {
+			t.Fatal("Load accepted a non boolean flag")
 		}
 	})
 	t.Run("photos disabled does not require credentials", func(t *testing.T) {

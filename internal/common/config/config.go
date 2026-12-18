@@ -48,6 +48,7 @@ type Common struct {
 	NewsEnabled   bool
 	NotesEnabled  bool
 	PhotosEnabled bool
+	PRMEnabled    bool
 
 	// Effective data dirs per module: <DataDir>/<mod> unless the per module
 	// legacy one (OCNEWS_DATA_DIR / OCNOTES_DATA_DIR / DATA_DIR) sets another
@@ -55,6 +56,7 @@ type Common struct {
 	NewsDataDir   string
 	NotesDataDir  string
 	PhotosDataDir string
+	PRMDataDir    string
 }
 
 // NewsConfig: news module (OCAPPS_NEWS_*).
@@ -341,6 +343,8 @@ func Load() (*Config, error) {
 	c.NewsDataDir = moduleDataDir(l, c.DataDir, "news", "OCNEWS_DATA_DIR")
 	c.NotesDataDir = moduleDataDir(l, c.DataDir, "notes", "OCNOTES_DATA_DIR")
 	c.PhotosDataDir = moduleDataDir(l, c.DataDir, "photos", "DATA_DIR")
+	// prm is newer than the unification, so it has no legacy data dir to honour.
+	c.PRMDataDir = filepath.Join(c.DataDir, "prm")
 
 	c.LogLevel = l.get("OCAPPS_LOG_LEVEL", "OCNEWS_LOG_LEVEL", DefaultLogLevel)
 	switch c.LogLevel {
@@ -357,6 +361,11 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if c.PhotosEnabled, err = l.boolVar("OCAPPS_PHOTOS_ENABLED", true); err != nil {
+		return nil, err
+	}
+	// prm defaults to OFF: an existing deployment must not grow a new module
+	// (and a new database) just by upgrading the binary.
+	if c.PRMEnabled, err = l.boolVar("OCAPPS_PRM_ENABLED", false); err != nil {
 		return nil, err
 	}
 
