@@ -30,6 +30,8 @@ import (
 	"github.com/gnacho/ocapps/internal/notes"
 	notesapi "github.com/gnacho/ocapps/internal/notes/api"
 	"github.com/gnacho/ocapps/internal/photos"
+	"github.com/gnacho/ocapps/internal/prm"
+	prmapi "github.com/gnacho/ocapps/internal/prm/api"
 )
 
 // Version by ldflags (goreleaser / Dockerfile):
@@ -245,6 +247,7 @@ var failedNamespaces = map[string][]string{
 		"/ocs/",
 	},
 	"photos": {photos.PublicPrefix + "/"},
+	"prm":    {prmapi.Base},
 }
 
 // wire builds the process: shared Graph validator, per module init (D3
@@ -264,6 +267,7 @@ func wire(cfg *config.Config, log *slog.Logger) *app {
 		a.wireNews(gv),
 		a.wireNotes(gv),
 		a.wirePhotos(gv),
+		a.wirePRM(gv),
 	}
 
 	for _, e := range a.modules {
@@ -354,6 +358,21 @@ func (a *app) wirePhotos(gv *commonauth.GraphValidator) *entry {
 	if err != nil {
 		e.setErr(err)
 		a.log.Error("module failed on init, its namespace serves 503 (D3)", "module", "photos", "err", err)
+		return e
+	}
+	e.mod = m
+	return e
+}
+
+func (a *app) wirePRM(gv *commonauth.GraphValidator) *entry {
+	e := &entry{name: "prm", enabled: a.cfg.PRMEnabled}
+	if !e.enabled {
+		return e
+	}
+	m, err := prm.New(a.cfg, a.log, gv)
+	if err != nil {
+		e.setErr(err)
+		a.log.Error("module failed on init, its namespace serves 503 (D3)", "module", "prm", "err", err)
 		return e
 	}
 	e.mod = m

@@ -312,6 +312,7 @@ OpenCloud instance. Summary:
 | `/ocs/` | -> ocnotes :8100 | -> `127.0.0.1:8077` |
 | `/api/me`, `/api/users` | -> ocnews :8094 | -> `127.0.0.1:8077` (exact patterns, **not** a `/api/` catch-all) |
 | `/ocphotos-api/` | -> ocphotos :8097 **with strip** | -> `127.0.0.1:8077` **WITHOUT strip** |
+| `/index.php/apps/prm/` | *(did not exist)* | -> `127.0.0.1:8077` (no strip), only used with `OCAPPS_PRM_ENABLED=true` |
 
 Both snippets preserve `Authorization` and `Host`, and
 `/ocphotos-api/api/video/` gets long timeouts and unbuffered streaming (Range

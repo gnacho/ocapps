@@ -163,6 +163,7 @@ func (l *loader) dur(newVar, legacy string, def time.Duration) (time.Duration, e
 | `OCAPPS_LOG_LEVEL` | `info` | `OCNEWS_LOG_LEVEL` | debug\|info\|warn\|error. |
 | `OCAPPS_AUTH_MODE` | `opencloud` | `OCNEWS_AUTH_MODE`, `OCNOTES_AUTH_MODE` | `opencloud` (Graph) \| `local` (bcrypt, news only, for bootstrap/dev). The default changes from `local` (ocnews) to `opencloud`, which is already the mode used in real deployments. |
 | `OCAPPS_NEWS_ENABLED` / `OCAPPS_NOTES_ENABLED` / `OCAPPS_PHOTOS_ENABLED` | `true` | - | Lets you turn a module off without uninstalling. |
+| `OCAPPS_PRM_ENABLED` | `false` | - | Personal relationship state of the contacts app (`/index.php/apps/prm/api/v1/`). It defaults to off because it is a new namespace: an existing deployment that upgrades keeps serving exactly what it served before until the operator asks for it. Its data lives in `<data dir>/prm/prm.db`. |
 
 **News (`OCAPPS_NEWS_*`):**
 

@@ -45,6 +45,13 @@ handle /ocs/* {
 	reverse_proxy 127.0.0.1:8077
 }
 
+# prm: personal relationship state of the contacts app. Only needed with
+# OCAPPS_PRM_ENABLED=true, and harmless otherwise (the module off means the
+# namespace is not registered and the request gets a 404).
+handle /index.php/apps/prm/* {
+	reverse_proxy 127.0.0.1:8077
+}
+
 # photos: /ocphotos-api/ WITHOUT STRIP (see the warning above). Do NOT use
 # `handle_path` here, as it would drop the prefix and break the contract.
 # Signed video streaming (/ocphotos-api/api/video/{id}): long timeouts for
