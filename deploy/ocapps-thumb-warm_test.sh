@@ -113,6 +113,23 @@ expect "and holds the pair curl expects" \
     'user = "alice:sup3r:secret"' "$(cat "$creds")"
 rm -f "$creds"
 
+# An OpenCloud app token is words separated by spaces. That is why the
+# environment file cannot be sourced, and it is what the quoting in the config
+# file is for: unquoted, curl would read the credential as the first word only.
+creds=$(credentials_file "nacho@example.com" "flatness tracing perch domestic")
+expect "a token containing spaces is quoted for curl" \
+    'user = "nacho@example.com:flatness tracing perch domestic"' "$(cat "$creds")"
+rm -f "$creds"
+
+# A token is opaque, so the one shape that would corrupt the config file is
+# worth knowing about rather than discovering as a 401 on a long run.
+creds=$(credentials_file alice 'has"a"quote')
+case "$(cat "$creds")" in
+    *'has"a"quote'*) ok "a token is written verbatim, quotes included" ;;
+    *) bad "the token was mangled on the way to the config file" ;;
+esac
+rm -f "$creds"
+
 # --- the asset listing ---------------------------------------------------------
 
 expect "ids and dates are extracted in order" \

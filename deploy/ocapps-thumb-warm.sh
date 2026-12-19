@@ -90,9 +90,19 @@ photo_users() {
 #
 # The token goes in a 0600 file instead of `curl -u`, because an argument is
 # visible in `ps` to every user on the box for as long as the request lasts,
-# and this script makes one request per photo.
+# and this script makes one request per photo. Measured on the instance, where
+# the previous version leaked it on every single request:
+#
+#   curl -s -o /dev/null --max-time 120 -u nacho@domatix.com:<the actual token>
+#
+# The quoted form matters: an OpenCloud app token is words separated by spaces,
+# which is also why the environment file cannot be sourced. Verified that curl
+# accepts it from a config file.
 credentials_file() {
     local user=$1 token=$2 file
+    # umask is belt and braces - mktemp creates 0600 whatever the umask is -
+    # and it is kept so that a future change of temp file mechanism does not
+    # silently widen it.
     file=$(umask 077 && mktemp "${TMPDIR:-/tmp}/ocapps-warm.XXXXXX")
     printf 'user = "%s:%s"\n' "$user" "$token" >"$file"
     printf '%s' "$file"
