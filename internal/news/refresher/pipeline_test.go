@@ -184,11 +184,16 @@ func TestNotifyNewItemsUsesTheUserTopic(t *testing.T) {
 		t.Fatalf("notifications = %d, want 1", srv.count())
 	}
 	post, path := srv.last()
-	if path != "/user-topic" {
-		t.Fatalf("path = %q, the user topic must win over the global one", path)
+	// The topic travels in the body, not in the path: this is ntfy's JSON
+	// publishing endpoint, which is the server root. This assertion used to
+	// read "/user-topic" and that is exactly what hid #136 - posting a JSON
+	// document to /{topic} answers 200 and delivers the document as the
+	// message text, title and tags dropped.
+	if path != "/" {
+		t.Fatalf("path = %q, want the JSON endpoint %q", path, "/")
 	}
 	if post["topic"] != "user-topic" {
-		t.Fatalf("topic = %q", post["topic"])
+		t.Fatalf("topic = %q, the user topic must win over the global one", post["topic"])
 	}
 	if post["title"] != "1 new article in My feed" {
 		t.Fatalf("title = %q, want the singular noun", post["title"])
@@ -207,8 +212,11 @@ func TestNotifyNewItemsFallsBackToTheGlobalTopic(t *testing.T) {
 		t.Fatalf("notifications = %d, want 1", srv.count())
 	}
 	post, path := srv.last()
-	if path != "/global-topic" || post["topic"] != "global-topic" {
-		t.Fatalf("path = %q, topic = %q, want the global topic", path, post["topic"])
+	if path != "/" {
+		t.Fatalf("path = %q, want the JSON endpoint %q", path, "/")
+	}
+	if post["topic"] != "global-topic" {
+		t.Fatalf("topic = %q, want the global topic", post["topic"])
 	}
 	if post["title"] != "2 new articles in My feed" {
 		t.Fatalf("title = %q, want the plural noun", post["title"])

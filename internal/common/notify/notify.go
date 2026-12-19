@@ -16,7 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gnacho/ocapps/internal/common/netguard"
@@ -59,22 +59,49 @@ func NewAllowLocal(baseURL, topic string, log *slog.Logger) *Notifier {
 // Topic returns the configured global topic ("" if none).
 func (n *Notifier) Topic() string { return n.topic }
 
-// Notify publishes a message on the given topic (ntfy POST JSON).
+// publishURL is the JSON publishing endpoint: the base with a single trailing
+// slash. The slash is not cosmetic for a self-hosted server living under a path
+// prefix, and a doubled one would be a different path.
+func (n *Notifier) publishURL() string {
+	return strings.TrimRight(n.baseURL, "/") + "/"
+}
+
+// publication is ntfy's JSON publishing payload.
+//
+// Tags is a slice and not a comma-separated string: the comma-separated form
+// belongs to the X-Tags *header*, and the JSON field wants an array. Sending a
+// string there is not ignored, it is a hard 400 from ntfy
+// ("invalid request: request body must be valid JSON"), so this type exists
+// mostly to stop that mistake being made again in a map[string]string.
+type publication struct {
+	Topic   string   `json:"topic"`
+	Title   string   `json:"title"`
+	Message string   `json:"message"`
+	Tags    []string `json:"tags"`
+}
+
+// Notify publishes a message on the given topic through ntfy's JSON publishing
+// endpoint, which is the server root with the topic inside the body.
+//
+// Not POST /{topic}: that endpoint takes the *message text* as the body, so
+// posting a JSON document to it delivers the document. ntfy answers 200 to
+// both, which is how this went unnoticed from September to December with every
+// news notification arriving on the phone as a blob of JSON, title and tags
+// dropped.
 func (n *Notifier) Notify(ctx context.Context, topic, title, message string) error {
 	if topic == "" {
 		return fmt.Errorf("empty topic")
 	}
-	body, err := json.Marshal(map[string]string{
-		"topic":   topic,
-		"title":   title,
-		"message": message,
-		"tags":    "inbox_tray",
+	body, err := json.Marshal(publication{
+		Topic:   topic,
+		Title:   title,
+		Message: message,
+		Tags:    []string{"inbox_tray"},
 	})
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		n.baseURL+"/"+url.PathEscape(topic), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.publishURL(), bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
