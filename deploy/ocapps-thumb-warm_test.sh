@@ -106,7 +106,7 @@ expect "a key is matched from the start of the line, not anywhere in it" \
 # One request per photo with `curl -u` means the token is visible in `ps` for
 # the length of the whole run.
 
-creds=$(credentials_file alice "sup3r:secret")
+credentials_file alice "sup3r:secret"; creds=$CREDS_FILE
 expect "the credential file is only readable by its owner" \
     "600" "$(stat -c '%a' "$creds")"
 expect "and holds the pair curl expects" \
@@ -116,19 +116,54 @@ rm -f "$creds"
 # An OpenCloud app token is words separated by spaces. That is why the
 # environment file cannot be sourced, and it is what the quoting in the config
 # file is for: unquoted, curl would read the credential as the first word only.
-creds=$(credentials_file "nacho@example.com" "flatness tracing perch domestic")
+credentials_file "nacho@example.com" "flatness tracing perch domestic"; creds=$CREDS_FILE
 expect "a token containing spaces is quoted for curl" \
     'user = "nacho@example.com:flatness tracing perch domestic"' "$(cat "$creds")"
 rm -f "$creds"
 
 # A token is opaque, so the one shape that would corrupt the config file is
 # worth knowing about rather than discovering as a 401 on a long run.
-creds=$(credentials_file alice 'has"a"quote')
+credentials_file alice 'has"a"quote'; creds=$CREDS_FILE
 case "$(cat "$creds")" in
     *'has"a"quote'*) ok "a token is written verbatim, quotes included" ;;
     *) bad "the token was mangled on the way to the config file" ;;
 esac
 rm -f "$creds"
+
+# --- the credential does not outlive the run ------------------------------------
+# The first version cleaned up with a RETURN trap inside warm_user, which does
+# not run when the process is signalled - and `systemctl stop` on a oneshot
+# service signals it. Measured on the instance: six 0600 files holding a working
+# app token, one per interrupted run, left in /tmp until a reboot.
+
+CREDS_FILES=""
+credentials_file alice tok1; a=$CREDS_FILE
+credentials_file bob tok2; b=$CREDS_FILE
+expect "every credential file is registered for cleanup" \
+    "2" "$(printf '%s' "$CREDS_FILES" | wc -w)"
+cleanup
+if [ -e "$a" ] || [ -e "$b" ]; then
+    bad "cleanup left a credential file behind"
+else
+    ok "cleanup removes every credential file, not just the last one"
+fi
+expect "and empties the list, so a second cleanup is harmless" "" "$CREDS_FILES"
+cleanup
+ok "cleanup is idempotent, which is what lets it be both a trap and an explicit call"
+
+credentials_file carol tok3; c=$CREDS_FILE
+rm -f "$c"
+cleanup
+ok "cleanup survives a file that is already gone (warm_user removes its own)"
+
+# The trap is the part that actually matters, so assert it is installed rather
+# than trusting that the line is still there.
+for sig in EXIT INT TERM HUP; do
+    case "$(trap -p $sig)" in
+        *cleanup*) ok "cleanup is trapped on $sig" ;;
+        *) bad "nothing is trapped on $sig: an interrupted run would leak a token" ;;
+    esac
+done
 
 # --- the asset listing ---------------------------------------------------------
 

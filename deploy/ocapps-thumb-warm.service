@@ -10,6 +10,12 @@ Wants=opencloud-apps.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/ocapps-thumb-warm --limit 200 --pause 0.1
+# Being stopped is a legitimate end, not a failure: the warm-up is idempotent,
+# so interrupting it costs nothing and the next run picks up where it matters.
+# Without this a documented `systemctl stop` leaves the unit in failed state
+# (Result=signal, ExecMainStatus=15), which is a false alarm on any box with
+# alerting and hides a real failure if one ever happens.
+SuccessExitStatus=SIGTERM
 # Deliberately starved: this exists so thumbnails are not generated while
 # somebody is scrolling, and it would defeat the purpose to make the box
 # unresponsive while doing it. Measured on a 11.5k asset library: about one
