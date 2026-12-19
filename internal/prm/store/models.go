@@ -84,14 +84,162 @@ type Task struct {
 	UpdatedAt   int64  `json:"updated_at"`
 }
 
+// Gift is an idea, something given to a contact, or something received from
+// them.
+//
+// Amount is in integer minor units and is nil when the value is unknown, which
+// is the normal case for a gift received. Currency is empty exactly when
+// Amount is nil: a price with no currency says nothing, and a currency with no
+// price is not a price.
+//
+// The direction lives in Status rather than in a column of its own. `idea` and
+// `given` are for the contact, `received` came from them. An idea for a gift
+// somebody else will give you does not exist, so a separate direction would
+// have a forbidden combination from the start.
+type Gift struct {
+	ID        int64  `json:"id"`
+	Book      string `json:"book"`
+	Contact   string `json:"contact"`
+	Name      string `json:"name"`
+	Occasion  string `json:"occasion,omitempty"`
+	Status    string `json:"status"`
+	Amount    *int64 `json:"amount"`
+	Currency  string `json:"currency,omitempty"`
+	Note      string `json:"note,omitempty"`
+	CreatedAt int64  `json:"created_at"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+// Debt is money owed in one direction or the other.
+//
+// Amount is in integer minor units and is always present and positive: a debt
+// of nothing is not a debt, and a negative amount is the other direction,
+// which Direction already expresses. Amounts are never converted or added
+// across currencies anywhere in this module.
+//
+// Direction is its own field, unlike a gift's: who owes whom does not change
+// when the debt is settled.
+type Debt struct {
+	ID        int64  `json:"id"`
+	Book      string `json:"book"`
+	Contact   string `json:"contact"`
+	Direction string `json:"direction"`
+	Amount    int64  `json:"amount"`
+	Currency  string `json:"currency"`
+	Reason    string `json:"reason,omitempty"`
+	Status    string `json:"status"`
+	SettledAt *int64 `json:"settled_at"`
+	CreatedAt int64  `json:"created_at"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+// Pet belongs to a contact. Species is a slug from the served catalogue and
+// Breed is the free text that keeps the catalogue short.
+//
+// Born and Died are civil dates with an optional year, held as parts and never
+// as an instant: a pet born in 2019 was not born at a timestamp, and sending
+// that through a timezone is what moves a birthday by a day.
+type Pet struct {
+	ID        int64      `json:"id"`
+	Book      string     `json:"book"`
+	Contact   string     `json:"contact"`
+	Name      string     `json:"name"`
+	Species   string     `json:"species"`
+	Breed     string     `json:"breed,omitempty"`
+	Born      *CivilDate `json:"born"`
+	Died      *CivilDate `json:"died"`
+	Note      string     `json:"note,omitempty"`
+	CreatedAt int64      `json:"created_at"`
+	UpdatedAt int64      `json:"updated_at"`
+}
+
+// CivilDate is a calendar date with an optional year, which is what a birthday
+// is: parts, not an instant. Year is nil when it is unknown, common for an
+// adopted animal, and no age is inferred in that case.
+type CivilDate struct {
+	Year  *int `json:"year"`
+	Month int  `json:"month"`
+	Day   int  `json:"day"`
+}
+
 // Valid values of the enumerated columns. They are mirrored by CHECK
 // constraints in the schema: validating here turns a constraint violation into
 // a 400 with a readable message instead of a 500.
 var (
-	dateKinds     = map[string]bool{"birthday": true, "anniversary": true, "deceased": true, "custom": true}
-	activityKinds = map[string]bool{"call": true, "meeting": true, "message": true, "email": true, "letter": true, "other": true}
-	frequencies   = map[string]bool{"once": true, "daily": true, "weekly": true, "monthly": true, "yearly": true}
+	dateKinds      = map[string]bool{"birthday": true, "anniversary": true, "deceased": true, "custom": true}
+	activityKinds  = map[string]bool{"call": true, "meeting": true, "message": true, "email": true, "letter": true, "other": true}
+	frequencies    = map[string]bool{"once": true, "daily": true, "weekly": true, "monthly": true, "yearly": true}
+	giftStatuses   = map[string]bool{"idea": true, "given": true, "received": true}
+	debtDirections = map[string]bool{"they_owe": true, "i_owe": true}
+	debtStatuses   = map[string]bool{"outstanding": true, "settled": true}
 )
+
+// normaliseGiftStatus validates the status of a gift, defaulting to "idea":
+// a gift recorded with no status is something being considered, which is what
+// the list is mostly for.
+func normaliseGiftStatus(status string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(status))
+	if s == "" {
+		return "idea", nil
+	}
+	if !giftStatuses[s] {
+		return "", fmt.Errorf("%w: unknown gift status %q", ErrInvalid, status)
+	}
+	return s, nil
+}
+
+// normaliseDebtDirection validates who owes whom. There is no default: a debt
+// whose direction was not stated is not a fact worth storing.
+func normaliseDebtDirection(direction string) (string, error) {
+	d := strings.ToLower(strings.TrimSpace(direction))
+	if !debtDirections[d] {
+		return "", fmt.Errorf("%w: unknown debt direction %q", ErrInvalid, direction)
+	}
+	return d, nil
+}
+
+// normaliseDebtStatus validates the status of a debt, defaulting to
+// "outstanding": a debt is recorded because it is open.
+func normaliseDebtStatus(status string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(status))
+	if s == "" {
+		return "outstanding", nil
+	}
+	if !debtStatuses[s] {
+		return "", fmt.Errorf("%w: unknown debt status %q", ErrInvalid, status)
+	}
+	return s, nil
+}
+
+// normaliseCurrency validates an ISO 4217 code and upper-cases it.
+//
+// Only the shape is checked, not membership of the official list: this module
+// never converts between currencies, so an unrecognised code costs nothing
+// beyond its own display, while refusing one would reject a local or historic
+// currency a user has a real debt in.
+func normaliseCurrency(code string) (string, error) {
+	c := strings.ToUpper(strings.TrimSpace(code))
+	if len(c) != 3 {
+		return "", fmt.Errorf("%w: currency %q is not a three letter code", ErrInvalid, code)
+	}
+	for _, r := range c {
+		if r < 'A' || r > 'Z' {
+			return "", fmt.Errorf("%w: currency %q is not a three letter code", ErrInvalid, code)
+		}
+	}
+	return c, nil
+}
+
+// validateCivil checks an optional civil date, returning it normalised.
+func validateCivil(d *CivilDate) (*CivilDate, error) {
+	if d == nil {
+		return nil, nil
+	}
+	if err := validateCivilDate(d.Year, d.Month, d.Day); err != nil {
+		return nil, err
+	}
+	return &CivilDate{Year: d.Year, Month: d.Month, Day: d.Day}, nil
+}
 
 // normaliseDateKind validates the kind of an important date, defaulting to
 // "custom" when it is omitted.

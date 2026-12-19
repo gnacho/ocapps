@@ -148,7 +148,9 @@ notices.
 [opencloud-contacts](https://github.com/gnacho/opencloud-contacts) address book
 for everything a vCard cannot hold: notes about a person, important dates,
 reminders, the encounters you log ("called her on Tuesday"), the tasks you owe
-them and how they are related to each other.
+them, how they are related to each other, and the things that belong to the
+relationship rather than to the person: gift ideas, money owed in either
+direction and their pets.
 
 The module **owns no contact**. Identity stays in CardDAV and each row points at
 a contact by address book path plus vCard UID, which has two consequences worth
@@ -170,9 +172,11 @@ notes.
 
 | Route | What it does |
 |---|---|
-| `notes`, `dates`, `reminders`, `activities`, `tasks`, `relationships` | CRUD of each collection for one contact |
+| `notes`, `dates`, `reminders`, `activities`, `tasks`, `relationships`, `gifts`, `debts`, `pets` | CRUD of each collection for one contact |
 | `GET relationship-types` | The relationship catalogue: every slug with the slug it inverts to and its group |
 | `GET relationships/graph?book=&contact=&depth=` | The family neighbourhood as nodes and edges (default depth 2, capped at 4) |
+| `GET debts/balances?book=&contact=` | Outstanding totals, **one entry per currency**, each with both directions and their difference |
+| `GET pet-species` | The pet species catalogue, `other` last |
 | `POST reminders/{id}/dismiss` | Acknowledges a reminder and advances it to its next occurrence |
 | `GET reminders/upcoming?book=` | What is due in a window (default: the next 30 days) |
 | `GET tasks/open?book=` | Open tasks across the address book |
@@ -188,6 +192,28 @@ a partial write cannot leave a one way relationship that no screen explains.
 Both ends must live in the same address book, and the other end may be a free
 text name instead of a UID, for the relative who is not in the address book -
 the module cannot create a vCard for them.
+
+Gifts, debts and pets hang off a single contact. Three rules are worth knowing:
+
+- **Money is integer minor units, never a float**, and the currency is stored
+  next to it as a three letter code. Amounts are **never converted or added
+  across currencies**: the module has no exchange rates, so a contact with
+  debts in euros and pounds gets two balances rather than one total that looks
+  authoritative and is wrong.
+- A gift's direction lives in its **status** (`idea`, `given`, `received`)
+  rather than in a column of its own: there is no idea for a gift somebody else
+  will give you, so a separate direction would carry a forbidden combination
+  from the start, and an idea that becomes a present is the same row. A debt's
+  direction *is* its own field, because who owes whom does not change when it
+  is settled.
+- A pet's `species` is a slug from the served catalogue and `breed` is free
+  text, which is what keeps the catalogue short: an axolotl is `other` plus its
+  name. Birth and death are **civil dates** with an optional year, held as
+  parts, so no timezone can move a birthday by a day.
+
+Addresses and possessions are deliberately **not** here. An address is the
+vCard's `ADR`, already synced by every CardDAV client, and giving it a second
+home is exactly what the module exists not to do.
 
 Data lives in `<OCAPPS_DATA_DIR>/prm/prm.db`, separate from the other modules
 (decision D2), so turning the module off leaves it untouched.
@@ -331,7 +357,7 @@ versions, up to 0.3.0) > default. Full table with legacy names and notes: SPEC
 | `OCAPPS_LOG_LEVEL` | `info` | `debug\|info\|warn\|error` |
 | `OCAPPS_AUTH_MODE` | `opencloud` | `opencloud` (Graph) \| `local` (bcrypt, news only) |
 | `OCAPPS_NEWS_ENABLED` / `OCAPPS_NOTES_ENABLED` / `OCAPPS_PHOTOS_ENABLED` | `true` | Disable a module without uninstalling |
-| `OCAPPS_PRM_ENABLED` | `false` | Personal relationship state for the contacts app (notes, important dates, reminders, activities and tasks attached to a CardDAV contact). Opt-in: an upgrade never exposes the namespace by itself |
+| `OCAPPS_PRM_ENABLED` | `false` | Personal relationship state for the contacts app (notes, important dates, reminders, activities, tasks, relationships, gifts, debts and pets attached to a CardDAV contact). Opt-in: an upgrade never exposes the namespace by itself |
 | `OCAPPS_NEWS_FEED_INTERVAL` | `15m` | Feed refresh (<= `MAX_GAP`) |
 | `OCAPPS_NEWS_MAX_GAP` | `6h` | Maximum gap before a resync |
 | `OCAPPS_NEWS_FETCH_TIMEOUT` | `20s` | HTTP timeout for feed downloads |

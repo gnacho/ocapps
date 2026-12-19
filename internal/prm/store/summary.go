@@ -17,6 +17,9 @@ type ContactSummary struct {
 	Notes          int    `json:"notes"`
 	Activities     int    `json:"activities"`
 	Relationships  int    `json:"relationships"`
+	GiftIdeas      int    `json:"gift_ideas"`
+	OpenDebts      int    `json:"open_debts"`
+	Pets           int    `json:"pets"`
 }
 
 // BookSummary answers for a whole address book (a vault) in one round trip.
@@ -113,6 +116,32 @@ func (s *Store) Summary(b BookScope) (BookSummary, error) {
 	            SELECT other_contact AS contact FROM scoped WHERE other_contact IS NOT NULL
 	        ) GROUP BY contact`,
 		func(c *ContactSummary, n int) { c.Relationships = n }, entry); err != nil {
+		return BookSummary{}, err
+	}
+
+	// Gift ideas, not gifts. A count of everything ever given is history and
+	// belongs on the contact's own page; an idea still pending is the thing
+	// worth surfacing next to a name when a birthday is coming.
+	if err := s.countInto(b, `SELECT contact, COUNT(*) FROM gifts
+	        WHERE user = ? AND book = ? AND status = 'idea' GROUP BY contact`,
+		func(c *ContactSummary, n int) { c.GiftIdeas = n }, entry); err != nil {
+		return BookSummary{}, err
+	}
+
+	// Outstanding debts, counted and not totalled. A single number cannot
+	// total debts in two currencies without inventing a rate, and summing the
+	// two directions into a net would report zero for an account with two open
+	// debts in it. The amounts are read per currency from DebtBalances.
+	if err := s.countInto(b, `SELECT contact, COUNT(*) FROM debts
+	        WHERE user = ? AND book = ? AND status = 'outstanding' GROUP BY contact`,
+		func(c *ContactSummary, n int) { c.OpenDebts = n }, entry); err != nil {
+		return BookSummary{}, err
+	}
+
+	// Pets.
+	if err := s.countInto(b, `SELECT contact, COUNT(*) FROM pets
+	        WHERE user = ? AND book = ? GROUP BY contact`,
+		func(c *ContactSummary, n int) { c.Pets = n }, entry); err != nil {
 		return BookSummary{}, err
 	}
 

@@ -18,6 +18,9 @@ type Orphan struct {
 	Activities    int    `json:"activities"`
 	Tasks         int    `json:"tasks"`
 	Relationships int    `json:"relationships"`
+	Gifts         int    `json:"gifts"`
+	Debts         int    `json:"debts"`
+	Pets          int    `json:"pets"`
 }
 
 // prmTables are the tables scoped by (user, book, contact). Purging a contact
@@ -26,7 +29,10 @@ type Orphan struct {
 // `relationships` is NOT one of them: it names a contact in two columns, so
 // every loop over prmTables has a companion statement for it. Adding it here
 // would silently match only one of its two ends.
-var prmTables = []string{"notes", "important_dates", "reminders", "activities", "tasks"}
+var prmTables = []string{
+	"notes", "important_dates", "reminders", "activities", "tasks",
+	"gifts", "debts", "pets",
+}
 
 // Contacts lists every contact UID with some PRM state in an address book.
 func (s *Store) Contacts(b BookScope) ([]string, error) {
@@ -113,6 +119,9 @@ func (s *Store) countsOf(b BookScope, contact string) (Orphan, error) {
 		"reminders":       &o.Reminders,
 		"activities":      &o.Activities,
 		"tasks":           &o.Tasks,
+		"gifts":           &o.Gifts,
+		"debts":           &o.Debts,
+		"pets":            &o.Pets,
 	}
 	for _, t := range prmTables {
 		dst, ok := into[t]
