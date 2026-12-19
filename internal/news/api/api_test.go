@@ -50,11 +50,11 @@ type fakeFetcher struct {
 	lastAuthPass string
 }
 
-func (f *fakeFetcher) Fetch(_ context.Context, url, authUser, authPass string) (*store.Feed, []store.NewItem, error) {
+func (f *fakeFetcher) Fetch(_ context.Context, url, authUser, authPass string, _ feed.Validators) (*store.Feed, []store.NewItem, feed.Validators, error) {
 	f.fetches++
 	f.lastAuthUser, f.lastAuthPass = authUser, authPass
 	if f.failURLs != nil && f.failURLs[url] {
-		return nil, nil, fmt.Errorf("feed roto (fake)")
+		return nil, nil, feed.Validators{}, fmt.Errorf("feed roto (fake)")
 	}
 	fd := &store.Feed{Title: "Feed " + url, Link: "https://site.example"}
 	base := len(url)
@@ -71,7 +71,7 @@ func (f *fakeFetcher) Fetch(_ context.Context, url, authUser, authPass string) (
 			PubDate: int64(1000 + i),
 		})
 	}
-	return fd, items, nil
+	return fd, items, feed.Validators{}, nil
 }
 
 func (f *fakeFetcher) Discover(_ context.Context, url string) ([]feed.DiscoveredFeed, error) {

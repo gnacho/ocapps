@@ -24,16 +24,28 @@ import (
 
 const maxBodyBytes = 10 << 20 // 10 MB cap per feed
 
+// Validators: HTTP response validators of the last fetch (conditional GET, #94).
+// Both empty = the server did not send them (or they are not stored yet).
+type Validators struct {
+	ETag         string
+	LastModified string
+}
+
 type Fetcher interface {
 	// Fetch downloads and parses the feed, error if it cannot be read.
 	// authUser/authPass: feed HTTP Basic credentials (empty = no auth).
-	Fetch(ctx context.Context, url, authUser, authPass string) (*store.Feed, []store.NewItem, error)
+	// known: validators of the last response, sent as If-None-Match and
+	// If-Modified-Since; a 304 Not Modified returns ErrNotModified.
+	Fetch(ctx context.Context, url, authUser, authPass string, known Validators) (*store.Feed, []store.NewItem, Validators, error)
 	// Discover autodetects RSS/Atom feeds on a web page.
 	Discover(ctx context.Context, url string) ([]DiscoveredFeed, error)
 }
 
 // ErrAuthRequired: the origin responded 401/403 (feed behind authentication).
 var ErrAuthRequired = errors.New("the feed requires authentication")
+
+// ErrNotModified: the origin responded 304, the feed did not change.
+var ErrNotModified = errors.New("the feed has not changed")
 
 type HTTPFetcher struct {
 	Client *http.Client
@@ -49,32 +61,48 @@ func NewHTTPFetcherAllowLocal(timeout time.Duration) *HTTPFetcher {
 	return &HTTPFetcher{Client: netguard.ClientAllowLocal(timeout)}
 }
 
-func (h *HTTPFetcher) Fetch(ctx context.Context, url, authUser, authPass string) (*store.Feed, []store.NewItem, error) {
+func (h *HTTPFetcher) Fetch(ctx context.Context, url, authUser, authPass string, known Validators) (*store.Feed, []store.NewItem, Validators, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("invalid url: %w", err)
+		return nil, nil, Validators{}, fmt.Errorf("invalid url: %w", err)
 	}
 	req.Header.Set("User-Agent", "ocnews/0.5 (+https://github.com/gnacho/ocnews)")
 	req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, */*")
 	if authUser != "" {
 		req.SetBasicAuth(authUser, authPass)
 	}
+	if known.ETag != "" {
+		req.Header.Set("If-None-Match", known.ETag)
+	}
+	if known.LastModified != "" {
+		req.Header.Set("If-Modified-Since", known.LastModified)
+	}
 	resp, err := h.Client.Do(req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("download feed: %w", err)
+		return nil, nil, Validators{}, fmt.Errorf("download feed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, nil, fmt.Errorf("download feed: HTTP %d: %w", resp.StatusCode, ErrAuthRequired)
+		return nil, nil, Validators{}, fmt.Errorf("download feed: HTTP %d: %w", resp.StatusCode, ErrAuthRequired)
+	}
+	if resp.StatusCode == http.StatusNotModified {
+		// The feed did not change: keep the validators that produced the 304.
+		return nil, nil, known, ErrNotModified
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("download feed: HTTP %d", resp.StatusCode)
+		return nil, nil, Validators{}, fmt.Errorf("download feed: HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	if err != nil {
-		return nil, nil, fmt.Errorf("read feed: %w", err)
+		return nil, nil, Validators{}, fmt.Errorf("read feed: %w", err)
 	}
-	return Parse(body)
+	f, items, err := Parse(body)
+	if err != nil {
+		return nil, nil, Validators{}, err
+	}
+	// A 200 replaces the validators with whatever the server sent this time:
+	// empty if it stopped sending them (so they stop being sent on the next call).
+	return f, items, Validators{ETag: resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified")}, nil
 }
 
 // minFullText: plain text threshold to consider that an item arrives

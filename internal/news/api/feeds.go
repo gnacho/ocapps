@@ -83,7 +83,7 @@ func (s *Server) createFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f, items, err := s.fetcher.Fetch(r.Context(), body.URL, body.Username, body.Password)
+	f, items, validators, err := s.fetcher.Fetch(r.Context(), body.URL, body.Username, body.Password, feed.Validators{})
 	if err != nil {
 		if errors.Is(err, feed.ErrAuthRequired) {
 			errorStatus(w, r, http.StatusUnprocessableEntity, "feed_auth_required")
@@ -109,6 +109,13 @@ func (s *Server) createFeed(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.logError(w, r, "create feed", err)
 		return
+	}
+	// Persist the validators the server sent on the subscription fetch so the
+	// first scheduler refresh can already send a conditional request (#94).
+	if validators.ETag != "" || validators.LastModified != "" {
+		if err := s.store.SetFeedHTTPCache(created.ID, validators.ETag, validators.LastModified); err != nil {
+			s.log.Warn("store feed http cache failed", "url", body.URL, "err", err)
+		}
 	}
 	if body.Username != "" {
 		enc, err := s.cred.Encrypt(body.Password)

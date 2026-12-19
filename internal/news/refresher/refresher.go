@@ -6,6 +6,7 @@ package refresher
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -65,13 +66,29 @@ func (r *Refresher) refresh(ctx context.Context, f *store.Feed) Result {
 		r.log.Warn("decrypt credentials failed", "url", f.URL, "err", err)
 		return Result{FeedID: f.ID, Err: err}
 	}
-	parsed, items, err := r.fetcher.Fetch(ctx, f.URL, f.AuthUser, authPass)
+	parsed, items, validators, err := r.fetcher.Fetch(ctx, f.URL, f.AuthUser, authPass,
+		feed.Validators{ETag: f.HTTPETag, LastModified: f.HTTPLastModified})
+	if errors.Is(err, feed.ErrNotModified) {
+		// The feed did not change: nothing to parse or persist. Still mark the
+		// refresh as a success without novelty so the adaptive backoff advances
+		// (otherwise a 304 would keep the feed at the base interval forever).
+		if rerr := r.store.RecordFeedNoChange(f.ID); rerr != nil {
+			r.log.Warn("record feed no change failed", "url", f.URL, "err", rerr)
+			return Result{FeedID: f.ID, Err: rerr}
+		}
+		return Result{FeedID: f.ID}
+	}
 	if err != nil {
 		if rerr := r.store.RecordFeedError(f.ID, err.Error()); rerr != nil {
 			r.log.Warn("record feed error failed", "url", f.URL, "err", rerr)
 		}
 		r.log.Warn("fetch failed", "url", f.URL, "err", err)
 		return Result{FeedID: f.ID, Err: err}
+	}
+	// A 200 refreshes the validators (empty clears them, so they stop being
+	// sent if the server stopped serving them).
+	if rerr := r.store.SetFeedHTTPCache(f.ID, validators.ETag, validators.LastModified); rerr != nil {
+		r.log.Warn("store feed http cache failed", "url", f.URL, "err", rerr)
 	}
 	return r.ingest(ctx, f, parsed, items)
 }

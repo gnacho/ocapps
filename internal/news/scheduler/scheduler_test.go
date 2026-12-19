@@ -75,7 +75,7 @@ func TestSchedulerPicksUpNewItems(t *testing.T) {
 	uid, _ := st.CreateUser("u", hash, "u", "user")
 
 	// subscription with an initial fetch through the store API (2 items)
-	f, items, err := feed.NewHTTPFetcherAllowLocal(5*time.Second).Fetch(context.Background(), ts.URL, "", "")
+	f, items, _, err := feed.NewHTTPFetcherAllowLocal(5*time.Second).Fetch(context.Background(), ts.URL, "", "", feed.Validators{})
 	if err != nil {
 		t.Fatal(err)
 	}
