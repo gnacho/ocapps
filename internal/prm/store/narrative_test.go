@@ -963,3 +963,149 @@ func TestNarrativeIsScopedToItsOwner(t *testing.T) {
 		t.Fatalf("another owner listed %d journal entries", len(entries))
 	}
 }
+
+// TestEditingADateMovesTheEventInTheTimeline covers the cost of `at` being a
+// precomputed sort key rather than something derived per query: an update that
+// forgot to recompute it would leave the row ordered by the date it used to
+// have, so the panel would show the new date while the timeline kept the event
+// in its old place, the same record disagreeing with itself. Nothing is
+// asserted about `at` directly, because nothing is allowed to display it: the
+// visible consequence is the order.
+func TestEditingADateMovesTheEventInTheTimeline(t *testing.T) {
+	s := openTestStore(t)
+
+	first := wedding()
+	first.Title, first.Date = "the older one", EventDate{Year: 2010, Month: intp(5), Day: intp(15)}
+	first.Participants = []ParticipantInput{{Contact: uid}}
+	older, err := s.CreateLifeEvent(bookA(), first)
+	if err != nil {
+		t.Fatalf("CreateLifeEvent: %v", err)
+	}
+	second := wedding()
+	second.Title, second.Date = "the newer one", EventDate{Year: 2012}
+	second.Participants = []ParticipantInput{{Contact: uid}}
+	if _, err := s.CreateLifeEvent(bookA(), second); err != nil {
+		t.Fatalf("CreateLifeEvent: %v", err)
+	}
+
+	titles := func() []string {
+		t.Helper()
+		list, err := s.ListLifeEvents(bookA(), uid)
+		if err != nil {
+			t.Fatalf("ListLifeEvents: %v", err)
+		}
+		out := make([]string, 0, len(list))
+		for _, e := range list {
+			out = append(out, e.Title)
+		}
+		return out
+	}
+	if got := titles(); len(got) != 2 || got[0] != "the newer one" {
+		t.Fatalf("order before the edit = %v, want the 2012 one first", got)
+	}
+
+	// The older event turns out to have happened in 2015, which puts it ahead
+	// of the other one.
+	first.Date = EventDate{Year: 2015, Month: intp(1), Day: intp(2)}
+	if _, err := s.UpdateLifeEvent(userA, older.ID, first); err != nil {
+		t.Fatalf("UpdateLifeEvent: %v", err)
+	}
+	if got := titles(); len(got) != 2 || got[0] != "the older one" {
+		t.Fatalf("order after the edit = %v, want the re-dated event first", got)
+	}
+
+	// The timeline reads the same key, and it is the view where a stale order
+	// is actually seen.
+	page, err := s.Timeline(scopeA(), nil, 10)
+	if err != nil {
+		t.Fatalf("Timeline: %v", err)
+	}
+	for _, e := range page.Entries {
+		if e.Kind != TimelineLifeEvent {
+			continue
+		}
+		if e.Title != "the older one" {
+			t.Errorf("first life event on the timeline = %q, want the re-dated one", e.Title)
+		}
+		break
+	}
+}
+
+// TestEditingAJournalDateMovesTheEntry is the same check for the diary, whose
+// update writes its own sort key too.
+func TestEditingAJournalDateMovesTheEntry(t *testing.T) {
+	s := openTestStore(t)
+
+	in := entry(func(in *JournalInput) {
+		in.Title, in.Date = "the older one", DayDate{Year: 2026, Month: 3, Day: 1}
+	})
+	older, err := s.CreateJournalEntry(bookA(), in)
+	if err != nil {
+		t.Fatalf("CreateJournalEntry: %v", err)
+	}
+	if _, err := s.CreateJournalEntry(bookA(), entry(func(in *JournalInput) {
+		in.Title, in.Date = "the newer one", DayDate{Year: 2026, Month: 3, Day: 10}
+	})); err != nil {
+		t.Fatalf("CreateJournalEntry: %v", err)
+	}
+
+	firstTitle := func() string {
+		t.Helper()
+		list, err := s.ListJournalEntries(bookA(), JournalFilter{})
+		if err != nil {
+			t.Fatalf("ListJournalEntries: %v", err)
+		}
+		if len(list) != 2 {
+			t.Fatalf("entries = %d, want 2", len(list))
+		}
+		return list[0].Title
+	}
+	if got := firstTitle(); got != "the newer one" {
+		t.Fatalf("first entry before the edit = %q, want the 10 March one", got)
+	}
+
+	in.Date = DayDate{Year: 2026, Month: 3, Day: 20}
+	if _, err := s.UpdateJournalEntry(userA, older.ID, in); err != nil {
+		t.Fatalf("UpdateJournalEntry: %v", err)
+	}
+	if got := firstTitle(); got != "the older one" {
+		t.Errorf("first entry after the edit = %q, want the re-dated one", got)
+	}
+}
+
+// TestDeletingAJournalEntryTakesItsMentionsWithIt asserts the cascade the
+// schema declares instead of trusting it. DeleteJournalEntry deletes nothing
+// but the entry row, and a cascade only fires while PRAGMA foreign_keys is on,
+// which the schema cannot ask for: it is turned off to run the migrations and
+// switched back on afterwards by the common store, so the guarantee lives two
+// packages away. A mention left behind would be the worst row to lose track of: it
+// carries no (user, book, contact) of its own, so the orphan scan cannot show
+// it, and it would quietly keep a dead entry on somebody's timeline.
+func TestDeletingAJournalEntryTakesItsMentionsWithIt(t *testing.T) {
+	s := openTestStore(t)
+
+	e, err := s.CreateJournalEntry(bookA(), entry(func(in *JournalInput) {
+		in.Mentions = []string{uid, uid2}
+	}))
+	if err != nil {
+		t.Fatalf("CreateJournalEntry: %v", err)
+	}
+	mentions := func() int {
+		t.Helper()
+		var n int
+		if err := s.db.QueryRow(
+			`SELECT COUNT(*) FROM journal_entry_contacts WHERE entry_id = ?`, e.ID).Scan(&n); err != nil {
+			t.Fatalf("count mentions: %v", err)
+		}
+		return n
+	}
+	if got := mentions(); got != 2 {
+		t.Fatalf("mentions before the delete = %d, want 2", got)
+	}
+	if err := s.DeleteJournalEntry(userA, e.ID); err != nil {
+		t.Fatalf("DeleteJournalEntry: %v", err)
+	}
+	if got := mentions(); got != 0 {
+		t.Fatalf("%d mentions survived their entry: the cascade did not fire", got)
+	}
+}
