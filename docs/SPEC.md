@@ -86,7 +86,7 @@ ocapps/
 └── deploy/
     ├── opencloud-apps.service
     ├── env.example
-    ├── migrate.sh                # adoption of existing databases (§5.4)
+    ├── migrate.sh                # adoption of existing databases (§5.5)
     ├── proxy/                    # nginx/caddy snippets
     └── README.md
 ```
@@ -302,7 +302,7 @@ $OCAPPS_DATA_DIR/
 
 1. **`PRAGMA user_version` is per file.** With three files, the existing migration schemas of news (user_version=18) and notes (user_version=2) work **without touching a single line**, while a single database would need namespaced versions (a `schema_migrations(module, version)` table) and re-baselining news anyway.
 2. **Failure isolation** (consistent with D3): corruption or a lock in one database does not affect the others, `SetMaxOpenConns(1)` is per connection and the single-writer pattern is preserved per file.
-3. **Per-module backup/rollback** (copy one file) and trivial data migration: copy the existing `.db` files into their new subdirectory (§5.4) with no transformation at all.
+3. **Per-module backup/rollback** (copy one file) and trivial data migration: copy the existing `.db` files into their new subdirectory (§5.5) with no transformation at all.
 4. The generic table names of photos (`assets`) and notes (`settings`) would conceptually collide in a shared database.
 
 The per-module data directory also holds its auxiliary files (secrets, caches, attachments), keeping the current names so the copy is 1:1.
@@ -345,9 +345,28 @@ func Baseline(db *sql.DB, version int) error
 
 **New rule for all three**: every future migration is an immutable `NNN_description.sql` file in its module's `migrations/` directory, and error-tolerant ALTERs outside the runner are forbidden.
 
-Migrations added to photos since then: `003_sidecar_etag.sql`, `004_space.sql` (#145) and `005_owner_settings.sql` (#37, per-owner `scan_root` plus the `last_scan_at` the scheduler used to keep only in memory). Current `user_version` = **5**, pinned by `lastVersion` in `baseline_test.go` so that a new migration has to be acknowledged rather than discovered in production.
+Migrations added to photos since then: `003_sidecar_etag.sql`, `004_space.sql` (#145), `005_owner_settings.sql` (#37, per-owner `scan_root` plus the `last_scan_at` the scheduler used to keep only in memory) and `006_taken_offset.sql` (#113, the UTC offset the camera recorded, see §5.4). Current `user_version` = **6**, pinned by `lastVersion` in `baseline_test.go` so that a new migration has to be acknowledged rather than discovered in production.
 
-### 5.4 Data migration procedure (production: 3 live databases and systemd x3 -> x1)
+### 5.4 When a photo was taken, and in whose timezone (#113)
+
+`taken_at` is the instant, in UTC seconds, and keeps meaning exactly that. `taken_offset` (migration 006) says **how that instant was arrived at**, which is a different fact and the one the date-based views were missing.
+
+EXIF 2.2 stored a wall clock with no zone: `2026:08:14 11:22:33`, and nothing else. Upstream goexif resolves that with `time.Local`, so the instant a photo gets depended on the timezone of whichever machine indexed it - the production service runs in CET with no `TZ=` in its unit, which silently turned every `11:22:33` into `10:22:33Z`. EXIF 2.31 added `OffsetTimeOriginal` and a phone from the last few years writes it, so the fork of goexif maps the three offset tags (`0x9010/0x9011/0x9012`, local change, not upstream) and `internal/photos/exif.takenAt` reads them.
+
+The resulting contract:
+
+| stored | meaning | what a date view does with it |
+|---|---|---|
+| `taken_offset` set | the camera recorded its zone: the instant is a **fact** | groups by the clock the photographer saw, the same from any device |
+| `taken_offset` NULL | the EXIF carried no zone: the instant is a **guess** | groups by the viewer's zone, which is all there is - the behaviour every view had before |
+
+NULL is therefore not the same as `0`: an offset of zero means "taken in Greenwich", and collapsing the two would pin undated photos there. The column is nullable with no default for that reason, and the value is **seconds east of UTC** to match `time.Time.Zone` rather than a unit to convert at the one call site that matters.
+
+`store.wallClock(ts, offset, fallback)` is the single place that decides this, used by `Calendar`, `OnThisDay` and `OnThisMonth`. The SQL in those views stays a prefilter widened by one day on each side, which covers any zone because the largest real offset is 14 hours, and the exact day is decided in Go. `Asset.takenOffset` travels in the API JSON (omitted when absent) so a client can show the same thing.
+
+Migration 006 also sets `exif_done = 0` for every live image, because adding a column does nothing for the photos already indexed - the same backfill `#75` used for the visible size of rotated photos. Deleted rows and videos are left alone: the worker only processes live images, so queueing them would be a backlog that never drains.
+
+### 5.5 Data migration procedure (production: 3 live databases and systemd x3 -> x1)
 
 Principles: **copy, never move while hot**, verify with `PRAGMA integrity_check`, and roll back without data loss. Script `deploy/migrate.sh` (idempotent, with `--dry-run`):
 
@@ -461,7 +480,7 @@ Dependencies: **H0 -> H1 -> {H2, H3, H4} -> H5 -> H6**. H2/H3/H4 can run in para
 | **H3 - Port photos** | Copy `internal/{api,store,index,exif,thumb,video,geo,phash}` to `internal/photos/...`, move the scan loop (today closures in main.go) into `module.go`, routes under `/ocphotos-api/`, auth to the shared middleware plus SingleTenant plus own token, quick-wins Q2, Q3, Q4, Q5 and Q7 (re-grep first), migration baseline (§5.3). | Photos suite green with `-race` (including the new geo race test), baseline test over a real `memories.db` fixture, and the ffmpeg tests still self-skipping without ffmpeg. | The modernc/sqlite bump 1.38 -> 1.56, enabling `foreign_keys(1)`, and Q7 (endpoint deletion) which needs a fresh verification against the extension. |
 | **H4 - Port news** | Copy the 14 internal packages to `internal/news/...`, shadow-user glue in `internal/news/auth.go`, scheduler/websub/notify untouched, OCS stub verification (§4.2) and removal, `/api/me|users` routes with exact patterns. | `go test -race ./internal/news/...` green (31 test files), the news extension `check:types`/build unchanged, and the OCS payload diff documented. | It is the largest module (7,657 lines) and risks drifting if H1 changed APIs, which is mitigated by fixing the common signatures in H1. |
 | **H5 - Unified wiring** | Full `cmd/ocapps/main.go`: shared config -> per-module init with degradation (§4.5) -> single mux -> `Run(ctx)` supervisor with recover -> graceful shutdown (10 s) -> aggregated healthz/readyz. | Startup integration tests (a module forced to fail gives 503 in its namespace, 200 in the others and readyz 503) and global `go test -race ./...` green. | Degradation behaviour is new code with no precedent in the repos, so cover it with tests. |
-| **H6 - Deployment and migration** | `deploy/`: systemd unit, `env.example`, proxy snippets, `migrate.sh` (§5.4) with `--dry-run`, deployment and rollback README, deprecation notices in the READMEs of the 3 app repos. | Rehearsal on a staging instance with copies of the 3 real databases: the §9.4 checklist complete and the rollback rehearsed. | The proxy change (§4.3) is the only step the binary cannot revert, so coordinate it with the systemd cutover. |
+| **H6 - Deployment and migration** | `deploy/`: systemd unit, `env.example`, proxy snippets, `migrate.sh` (§5.5) with `--dry-run`, deployment and rollback README, deprecation notices in the READMEs of the 3 app repos. | Rehearsal on a staging instance with copies of the 3 real databases: the §9.4 checklist complete and the rollback rehearsed. | The proxy change (§4.3) is the only step the binary cannot revert, so coordinate it with the systemd cutover. |
 
 **Cross-cutting gates per milestone**: `CGO_ENABLED=0` build, `go vet ./...`, `go test -race -shuffle=on ./...`, and for those touching a contract (H2-H5) also the build and `check:types` of the corresponding extension in its own repo (unmodified) as proof that the contract is intact.
 

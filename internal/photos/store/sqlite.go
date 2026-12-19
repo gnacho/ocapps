@@ -32,29 +32,34 @@ import (
 var migrationsFS embed.FS
 
 type Asset struct {
-	ID         int64    `json:"id"`
-	Path       string   `json:"path"`
-	Filename   string   `json:"filename"`
-	MediaType  string   `json:"mediaType"`
-	TakenAt    int64    `json:"takenAt"`
-	SpaceID    string   `json:"spaceId,omitempty"`
-	SpaceName  string   `json:"spaceName,omitempty"`
-	SpaceType  string   `json:"spaceType,omitempty"`
-	Width      int      `json:"width"`
-	Height     int      `json:"height"`
-	Camera     string   `json:"camera,omitempty"`
-	Lens       string   `json:"lens,omitempty"`
-	ISO        int      `json:"iso,omitempty"`
-	Aperture   string   `json:"aperture,omitempty"`
-	Shutter    string   `json:"shutter,omitempty"`
-	Focal      string   `json:"focal,omitempty"`
-	Lat        *float64 `json:"lat,omitempty"`
-	Lon        *float64 `json:"lon,omitempty"`
-	Size       int64    `json:"size"`
-	IsFavorite bool     `json:"favorite"`
-	IsArchived bool     `json:"archived"`
-	ExifDone   bool     `json:"-"`
-	DeletedAt  *int64   `json:"-"`
+	ID        int64  `json:"id"`
+	Path      string `json:"path"`
+	Filename  string `json:"filename"`
+	MediaType string `json:"mediaType"`
+	TakenAt   int64  `json:"takenAt"`
+	// TakenOffset is the UTC offset the camera recorded, in seconds east, when
+	// it recorded one. Absent means the instant above is the indexer's best
+	// guess rather than a fact, which is what lets a client show the day the
+	// photographer saw instead of its own (#113).
+	TakenOffset *int     `json:"takenOffset,omitempty"`
+	SpaceID     string   `json:"spaceId,omitempty"`
+	SpaceName   string   `json:"spaceName,omitempty"`
+	SpaceType   string   `json:"spaceType,omitempty"`
+	Width       int      `json:"width"`
+	Height      int      `json:"height"`
+	Camera      string   `json:"camera,omitempty"`
+	Lens        string   `json:"lens,omitempty"`
+	ISO         int      `json:"iso,omitempty"`
+	Aperture    string   `json:"aperture,omitempty"`
+	Shutter     string   `json:"shutter,omitempty"`
+	Focal       string   `json:"focal,omitempty"`
+	Lat         *float64 `json:"lat,omitempty"`
+	Lon         *float64 `json:"lon,omitempty"`
+	Size        int64    `json:"size"`
+	IsFavorite  bool     `json:"favorite"`
+	IsArchived  bool     `json:"archived"`
+	ExifDone    bool     `json:"-"`
+	DeletedAt   *int64   `json:"-"`
 }
 
 type DayBucket struct {
@@ -465,7 +470,11 @@ func (s *Store) PendingExif(ctx context.Context, owner string, limit int) ([]Ass
 }
 
 type ExifResult struct {
-	TakenAt                                *time.Time
+	TakenAt *time.Time
+	// TakenOffset is the UTC offset the camera recorded, in seconds east, or
+	// nil when the EXIF carried no offset at all - which is most photos older
+	// than EXIF 2.31 and is not the same thing as an offset of zero (#113).
+	TakenOffset                            *int
 	Camera, Lens, Aperture, Shutter, Focal string
 	ISO                                    int
 	Width, Height                          int
@@ -503,6 +512,17 @@ func (s *Store) SaveExif(ctx context.Context, id int64, r ExifResult) error {
 	if r.TakenAt != nil {
 		q += `, taken_at=?`
 		args = append(args, r.TakenAt.Unix())
+		// Written together with the instant and never on its own: an offset
+		// describing a timestamp that was not updated would be worse than no
+		// offset. A re-read that finds no offset clears the stored one, so a
+		// photo whose EXIF was repaired to drop a wrong offset stops claiming
+		// one.
+		q += `, taken_offset=?`
+		if r.TakenOffset != nil {
+			args = append(args, *r.TakenOffset)
+		} else {
+			args = append(args, nil)
+		}
 	}
 	q += ` WHERE id=?`
 	args = append(args, id)
@@ -512,7 +532,7 @@ func (s *Store) SaveExif(ctx context.Context, id int64, r ExifResult) error {
 
 // --- reading (API) ---
 
-const assetCols = `id, path, filename, media_type, taken_at, width, height, camera, lens, iso, aperture, shutter, focal, lat, lon, size, is_favorite, is_archived, exif_done, deleted_at, space_id, space_name, space_type`
+const assetCols = `id, path, filename, media_type, taken_at, taken_offset, width, height, camera, lens, iso, aperture, shutter, focal, lat, lon, size, is_favorite, is_archived, exif_done, deleted_at, space_id, space_name, space_type`
 
 func scanAsset(rows interface{ Scan(...any) error }) (Asset, error) {
 	var a Asset
@@ -520,7 +540,7 @@ func scanAsset(rows interface{ Scan(...any) error }) (Asset, error) {
 	var lat, lon *float64
 	var camera, lens, aperture, shutter, focal *string
 	var iso, width, height *int
-	err := rows.Scan(&a.ID, &a.Path, &a.Filename, &a.MediaType, &a.TakenAt, &width, &height,
+	err := rows.Scan(&a.ID, &a.Path, &a.Filename, &a.MediaType, &a.TakenAt, &a.TakenOffset, &width, &height,
 		&camera, &lens, &iso, &aperture, &shutter, &focal, &lat, &lon, &a.Size, &fav, &arch, &exif, &a.DeletedAt,
 		&a.SpaceID, &a.SpaceName, &a.SpaceType)
 	if err != nil {
@@ -743,12 +763,34 @@ func sortedPairs(set map[[2]int]bool) [][2]int {
 
 // OnThisDay: photos of now's month-day (or +-dayRange days) in previous years.
 //
-// The calendar day and the timezone both come from now, so a caller passing its
-// local clock gets its local days. SQLite can only break a timestamp down in
-// UTC (strftime ... 'unixepoch'), and the driver's 'localtime' follows the
-// process timezone rather than Go's, so the query is only a prefilter: it is
-// widened by one day and one year on each side to cover any offset, and the
-// exact day is then decided in Go with now's own Location.
+// The calendar day comes from now; the timezone comes from each photo when the
+// camera recorded it and from now only as a fallback (see wallClock, #113).
+// SQLite can only break a timestamp down in UTC (strftime ... 'unixepoch'), and
+// the driver's 'localtime' follows the process timezone rather than Go's, so
+// the query is only a prefilter: it is widened by one day and one year on each
+// side, which covers any zone because the largest real offset is 14 hours, and
+// the exact day is then decided in Go.
+// wallClock is the calendar day a photo belongs to: the clock the photographer
+// was looking at, not the clock of whoever is browsing (issue #113).
+//
+// When the camera recorded its UTC offset, that is the answer and it is the
+// same from any device - a photo taken at noon in Tokyo stays on the Tokyo day
+// for somebody scrolling in Madrid, which is the whole point of storing the
+// offset. When it did not, there is nothing better than the viewer's own zone,
+// which is the behaviour every one of these views had before and stays the
+// behaviour for the photos nobody can date any better.
+//
+// offset is in seconds east of UTC; nil means the EXIF carried none.
+func wallClock(ts int64, offset *int, fallback *time.Location) time.Time {
+	if offset != nil {
+		return time.Unix(ts, 0).In(time.FixedZone("", *offset))
+	}
+	if fallback == nil {
+		fallback = time.UTC
+	}
+	return time.Unix(ts, 0).In(fallback)
+}
+
 func (s *Store) OnThisDay(ctx context.Context, owner string, now time.Time, dayRange int) ([]Asset, error) {
 	loc := now.Location()
 	thisYear, month, day := now.Year(), int(now.Month()), now.Day()
@@ -777,7 +819,7 @@ func (s *Store) OnThisDay(ctx context.Context, owner string, now time.Time, dayR
 		if err != nil {
 			return nil, err
 		}
-		t := time.Unix(a.TakenAt, 0).In(loc)
+		t := wallClock(a.TakenAt, a.TakenOffset, loc)
 		if t.Year() >= thisYear || !want[[2]int{int(t.Month()), t.Day()}] {
 			continue
 		}
@@ -818,7 +860,7 @@ func (s *Store) OnThisMonth(ctx context.Context, owner string, now time.Time, li
 		if err != nil {
 			return nil, err
 		}
-		t := time.Unix(a.TakenAt, 0).In(loc)
+		t := wallClock(a.TakenAt, a.TakenOffset, loc)
 		if t.Year() >= thisYear || int(t.Month()) != month {
 			continue
 		}
@@ -1317,16 +1359,20 @@ type YearCount struct {
 // The grouping is done in Go and not with GROUP BY, because strftime(…,
 // 'unixepoch') always resolves in UTC: a photo taken at 00:30 on 1 January east
 // of UTC would be filed under the previous December, and the scrubber would
-// show a month whose count does not match the grid. Only the taken_at column
-// travels, one int64 per asset, and time.Time applies the zone offset that was
-// in force on each date, daylight saving included, which an offset added inside
-// the query could not do.
+// show a month whose count does not match the grid. Only taken_at and
+// taken_offset travel, two small columns per asset, and time.Time applies the
+// zone offset that was in force on each date, daylight saving included, which
+// an offset added inside the query could not do.
+//
+// loc is the fallback for photos whose EXIF carried no offset; the rest are
+// counted in the zone the camera recorded, so the scrubber agrees with itself
+// from any device (#113).
 func (s *Store) Calendar(ctx context.Context, owner string, loc *time.Location) ([]YearCount, error) {
 	if loc == nil {
 		loc = time.UTC
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT taken_at FROM assets
+		`SELECT taken_at, taken_offset FROM assets
 		 WHERE owner = ? AND deleted_at IS NULL AND is_archived = 0`, owner)
 	if err != nil {
 		return nil, err
@@ -1336,10 +1382,11 @@ func (s *Store) Calendar(ctx context.Context, owner string, loc *time.Location) 
 	counts := map[[2]int]int64{}
 	for rows.Next() {
 		var ts int64
-		if err := rows.Scan(&ts); err != nil {
+		var offset *int
+		if err := rows.Scan(&ts, &offset); err != nil {
 			return nil, err
 		}
-		t := time.Unix(ts, 0).In(loc)
+		t := wallClock(ts, offset, loc)
 		counts[[2]int{t.Year(), int(t.Month())}]++
 	}
 	if err := rows.Err(); err != nil {
