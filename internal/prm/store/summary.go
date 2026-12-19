@@ -16,6 +16,7 @@ type ContactSummary struct {
 	OpenTasks      int    `json:"open_tasks"`
 	Notes          int    `json:"notes"`
 	Activities     int    `json:"activities"`
+	Relationships  int    `json:"relationships"`
 }
 
 // BookSummary answers for a whole address book (a vault) in one round trip.
@@ -96,6 +97,22 @@ func (s *Store) Summary(b BookScope) (BookSummary, error) {
 	if err := s.countInto(b, `SELECT contact, COUNT(*) FROM notes
 	        WHERE user = ? AND book = ? GROUP BY contact`,
 		func(c *ContactSummary, n int) { c.Notes = n }, entry); err != nil {
+		return BookSummary{}, err
+	}
+
+	// Relationships. A row counts for the contact at each of its two ends, so
+	// the book is scoped once in a CTE and the two ends are then unioned: the
+	// aggregate stays a plain "contact, count" with the same two parameters
+	// every other counter here takes.
+	if err := s.countInto(b, `WITH scoped AS (
+	            SELECT contact, other_contact FROM relationships WHERE user = ? AND book = ?
+	        )
+	        SELECT contact, COUNT(*) FROM (
+	            SELECT contact FROM scoped
+	            UNION ALL
+	            SELECT other_contact AS contact FROM scoped WHERE other_contact IS NOT NULL
+	        ) GROUP BY contact`,
+		func(c *ContactSummary, n int) { c.Relationships = n }, entry); err != nil {
 		return BookSummary{}, err
 	}
 

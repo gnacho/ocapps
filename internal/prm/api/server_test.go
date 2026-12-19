@@ -163,6 +163,8 @@ func TestScopeIsRequired(t *testing.T) {
 		Base + "notes?contact=" + url.QueryEscape(testUID),
 		Base + "timeline?book=" + url.QueryEscape(testBook),
 		Base + "summary",
+		Base + "relationships",
+		Base + "relationships/graph?book=" + url.QueryEscape(testBook),
 	} {
 		rec := do(t, h, http.MethodGet, path, "")
 		if rec.Code != http.StatusBadRequest {
@@ -227,6 +229,8 @@ func TestEveryCollectionCanBeEdited(t *testing.T) {
 			`{"title":"buy tulips"}`, "buy tulips"},
 		{"notes", `{"body":"likes jazz"}`,
 			`{"body":"likes free jazz"}`, "likes free jazz"},
+		{"relationships", `{"other_name":"Rose","type":"friend","note":"from school"}`,
+			`{"type":"colleague","note":"from work"}`, "from work"},
 	}
 	for _, c := range cases {
 		t.Run(c.collection, func(t *testing.T) {
