@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gnacho/ocapps/internal/common/i18n"
 	commonstore "github.com/gnacho/ocapps/internal/common/store"
 	"github.com/gnacho/ocapps/internal/prm/store"
 )
@@ -358,7 +359,7 @@ func TestTickFinishesAOneOff(t *testing.T) {
 // be worse than a generic word.
 func TestPayloadWithoutALabel(t *testing.T) {
 	at := time.Date(2026, time.March, 15, 9, 0, 0, 0, time.UTC)
-	title, body := Payload(store.DueReminder{Label: "  ", Contact: uid}, at)
+	title, body := Payload(store.DueReminder{Label: "  ", Contact: uid}, at, i18n.EN)
 	if title != "Reminder" {
 		t.Fatalf("title = %q", title)
 	}
@@ -384,5 +385,85 @@ func TestRunStopsWithTheContext(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not return after the context was cancelled")
+	}
+}
+
+// TestTickDeliversInTheLanguageOfTheUser is issue #138 end to end: the reminder
+// the user wrote in Spanish arrived with an English sentence under it, on an
+// instance whose users read the app in Spanish. There is no request behind a
+// tick, so the language has to come from what they stored next to the topic.
+func TestTickDeliversInTheLanguageOfTheUser(t *testing.T) {
+	c := &clock{t: time.Date(2026, time.March, 15, 10, 0, 0, 0, time.UTC)}
+	st := newStore(t, c)
+	if _, err := st.SetSettings(alice, store.Settings{NtfyTopic: "alice-topic", Language: "es"}); err != nil {
+		t.Fatalf("SetSettings: %v", err)
+	}
+	addReminder(t, st, alice, "Llamar a Ada", 3, 15)
+
+	ntfy := &fakeNtfy{}
+	if _, err := newEngine(st, ntfy).Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+
+	msgs := ntfy.messages()
+	if len(msgs) != 1 {
+		t.Fatalf("published %d messages, want 1", len(msgs))
+	}
+	// The title is what the user typed and is never touched.
+	if msgs[0].title != "Llamar a Ada" {
+		t.Errorf("title = %q", msgs[0].title)
+	}
+	// The month name has to be Spanish too: translating the sentence and
+	// leaving time.Format to render the date gives "Vence hoy, 15 March 2026".
+	if msgs[0].body != "Vence hoy, 15 de marzo de 2026" {
+		t.Errorf("body = %q, want the Spanish sentence and the Spanish month", msgs[0].body)
+	}
+}
+
+// Everybody who has not chosen keeps getting exactly what they got before, so
+// this change is not a surprise for an English reader on upgrade.
+func TestTickStaysEnglishWithoutAChoice(t *testing.T) {
+	c := &clock{t: time.Date(2026, time.March, 15, 10, 0, 0, 0, time.UTC)}
+	st := newStore(t, c)
+	setTopic(t, st, alice, "alice-topic") // no language at all
+	addReminder(t, st, alice, "Ring Ada", 3, 15)
+
+	ntfy := &fakeNtfy{}
+	if _, err := newEngine(st, ntfy).Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if got := ntfy.messages()[0].body; got != "Due today, 15 March 2026" {
+		t.Errorf("body = %q, want the English sentence", got)
+	}
+}
+
+// Two users, two languages, one tick: the language travels with the user and
+// not with the process.
+func TestTickWordsEachUserInTheirOwnLanguage(t *testing.T) {
+	c := &clock{t: time.Date(2026, time.March, 15, 10, 0, 0, 0, time.UTC)}
+	st := newStore(t, c)
+	if _, err := st.SetSettings(alice, store.Settings{NtfyTopic: "alice-topic", Language: "es"}); err != nil {
+		t.Fatalf("SetSettings alice: %v", err)
+	}
+	if _, err := st.SetSettings(bob, store.Settings{NtfyTopic: "bob-topic", Language: "en"}); err != nil {
+		t.Fatalf("SetSettings bob: %v", err)
+	}
+	addReminder(t, st, alice, "Llamar a Ada", 3, 15)
+	addReminder(t, st, bob, "Ring Ada", 3, 15)
+
+	ntfy := &fakeNtfy{}
+	if _, err := newEngine(st, ntfy).Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+
+	byTopic := map[string]string{}
+	for _, m := range ntfy.messages() {
+		byTopic[m.topic] = m.body
+	}
+	if byTopic["alice-topic"] != "Vence hoy, 15 de marzo de 2026" {
+		t.Errorf("alice got %q", byTopic["alice-topic"])
+	}
+	if byTopic["bob-topic"] != "Due today, 15 March 2026" {
+		t.Errorf("bob got %q", byTopic["bob-topic"])
 	}
 }

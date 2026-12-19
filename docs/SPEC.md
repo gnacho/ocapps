@@ -69,6 +69,7 @@ ocapps/
 │   │   ├── httpx/                # WriteJSON, ErrorStatus, DecodeBody, CORS, preflight (§4.4)
 │   │   ├── log/                  # slog JSON with a "module" attr
 │   │   ├── cred/                 # AES-256-GCM + load/generate of persistent secrets (fail-loud)
+│   │   ├── i18n/                 # (#138) which language a user gets, and dates in it
 │   │   ├── netguard/             # anti-SSRF (merge of ocnews/netguard and ocnotes/netguard)
 │   │   └── imgproxy/             # merge of ocnews/imgproxy and ocnotes/imgproxy (identical in spirit)
 │   ├── news/
@@ -101,12 +102,15 @@ ocapps/
 | `common/httpx` | helpers from the 3 (`writeJSON`, `errorStatus`, `decodeBody`, `withCORS`) | `func WriteJSON(w http.ResponseWriter, code int, v any)`, `func ErrorStatus(w http.ResponseWriter, r *http.Request, err error)`, `func DecodeBody(r *http.Request, dst any) error`, `func CORS(next http.Handler) http.Handler`, `func Preflight() http.Handler` | unified CORS (§4.4). `WriteJSON` sets `Content-Type` **before** `WriteHeader` (minor bug in ocphotos, which sets it but does not write the code). |
 | `common/log` | pattern from the 3 | `func New(level string) *slog.Logger`, `func Module(log *slog.Logger, name string) *slog.Logger` -> `log.With("module", name)` | One single `slog.SetDefault` in main. |
 | `common/cred` | ocnews `cred` + the secret pattern of both imgproxies | `func LoadOrCreateSecret(path string) ([]byte, error)` (0600, >= 32 bytes, **error if `rand.Read` fails**, which fixes the hardcoded photos fallback), `type Cipher struct{...}` AES-256-GCM | Reused by: feed credentials (news), imgsecret (news/notes), mediasecret (photos, Q3). |
+| `common/i18n` | **(#138)** the language half of news `i18n`, catalog left behind | `type Lang string` (`ES`/`EN`), `func Negotiate(userLang, acceptLanguage string) Lang`, `func Valid(userLang string) bool`, `func Date(lang Lang, t time.Time) string` | Used by the news refresher and the prm delivery engine, which word push notifications with no request to negotiate from. `Date` exists because Go formats month names in English only, so a translated sentence around `time.Format` reads "Vence hoy, 19 December 2026". |
 | `common/netguard` | ocnews `netguard` (74 lines) + ocnotes | `func CheckURL(u *url.URL) error` / `func SafeClient() *http.Client` | Rejects private, loopback and link-local IPs. Used by imgproxy, the feed fetcher and the extractor. |
 | `common/imgproxy` | ocnews + ocnotes (almost identical) | `func New(dataDir string, log *slog.Logger) (*Proxy, error)`, `func (p *Proxy) Sign(rawURL string) string`, `func (p *Proxy) Serve(w, r)` | One instance **per module** (each with its own `imgsecret` and `imgcache` in its subdirectory), so HMAC signatures stay isolated per module as they are today. |
 
 ### 2.2 What does NOT move into common
 
-`feed`, `refresher`, `scheduler`, `websub`, `rules`, `notify`, `extract`, `favicon`, `sanitize`, `privacy`, `i18n` (news), `attachments` (notes), `index`, `exif`, `thumb`, `video`, `geo`, `phash` and the domain stores. `sanitize`/`extract` are only used by news, and if photos ever needs them they get promoted then.
+`feed`, `refresher`, `scheduler`, `websub`, `rules`, `notify`, `extract`, `favicon`, `sanitize`, `privacy`, `attachments` (notes), `index`, `exif`, `thumb`, `video`, `geo`, `phash` and the domain stores. `sanitize`/`extract` are only used by news, and if photos ever needs them they get promoted then.
+
+**`i18n` split in two (#138)**, and the split is the point. The **catalogs stay in their modules**: news speaks about feeds, folders and saved searches, and a shared catalog would be a dumping ground every module imports and none owns. What moved to `common/i18n` is only what must not be decided twice - `Lang`, `Negotiate` and `Date` - because push notifications are built off-request, by a timer with no `Accept-Language`, and two implementations of "which language does this user get" would differ exactly once, on the delivery nobody tested. `news/i18n` keeps its catalog and aliases the type (`type Lang = common.Lang`), so a `Lang` crossing a module boundary is the same value and not a conversion somebody forgets.
 
 ### 2.3 Unified dependencies (go.mod)
 

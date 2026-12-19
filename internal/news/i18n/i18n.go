@@ -1,17 +1,24 @@
-// Package i18n: ES/EN catalog of the API messages.
+// Package i18n: ES/EN catalog of the API messages of the news module.
 // Negotiation: users.language (if it is es|en) -> Accept-Language -> en.
+//
+// The catalog lives here because the keys are about feeds, folders and saved
+// searches: nothing outside this module has a use for them. Resolving *which*
+// language, on the other hand, is the same job in every module and moved to
+// common/i18n with issue #138, when the reminder delivery engine needed it off
+// -request. These are aliases and not a second type, so a Lang crossing the
+// module boundary is the same value and not a conversion nobody remembers.
 package i18n
 
 import (
-	"strings"
+	common "github.com/gnacho/ocapps/internal/common/i18n"
 )
 
 // Lang is the language resolved for a request.
-type Lang string
+type Lang = common.Lang
 
 const (
-	ES Lang = "es"
-	EN Lang = "en"
+	ES = common.ES
+	EN = common.EN
 )
 
 // Message catalog by stable key (the code of the error envelope).
@@ -176,6 +183,19 @@ var messages = map[string]map[Lang]string{
 		ES: "selector CSS no válido",
 		EN: "invalid CSS selector",
 	},
+	// Push notifications (issue #138). These carry format verbs because the
+	// caller fills in the count and the feed title; the two forms are separate
+	// keys rather than one string with a plural rule, because Spanish and
+	// English agree on where the plural falls here and a rule engine for two
+	// languages that agree is machinery nobody has to maintain.
+	"push_new_article": {
+		ES: "%d artículo nuevo en %s",
+		EN: "%d new article in %s",
+	},
+	"push_new_articles": {
+		ES: "%d artículos nuevos en %s",
+		EN: "%d new articles in %s",
+	},
 }
 
 // T returns the translated message, unknown keys fall back to internal_error.
@@ -189,23 +209,9 @@ func T(lang Lang, key string) string {
 	return messages["internal_error"][lang]
 }
 
-// Negotiate resolves the language: explicit user preference and,
-// if it is auto, the Accept-Language header, English by default.
+// Negotiate resolves the language: explicit user preference and, if it is
+// auto, the Accept-Language header, English by default. Kept as a thin wrapper
+// so the call sites in this module read the same as before the move.
 func Negotiate(userLang, acceptLanguage string) Lang {
-	switch strings.ToLower(strings.TrimSpace(userLang)) {
-	case "es":
-		return ES
-	case "en":
-		return EN
-	}
-	for _, part := range strings.Split(acceptLanguage, ",") {
-		tag := strings.ToLower(strings.TrimSpace(strings.SplitN(part, ";", 2)[0]))
-		switch {
-		case strings.HasPrefix(tag, "es"):
-			return ES
-		case strings.HasPrefix(tag, "en"):
-			return EN
-		}
-	}
-	return EN
+	return common.Negotiate(userLang, acceptLanguage)
 }
