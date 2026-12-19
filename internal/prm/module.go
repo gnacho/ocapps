@@ -70,6 +70,17 @@ func New(cfg *config.Config, logger *slog.Logger, validator *auth.GraphValidator
 	// somebody's private contact list on another user's phone.
 	m.engine = delivery.New(st, notify.New(cfg.PRM.NtfyURL, "", m.log),
 		cfg.PRM.ReminderHour, cfg.PRM.CheckEvery, nil, m.log)
+
+	// Same line news prints, for the same reason, and it matters more here:
+	// reminder delivery is a background loop configured by three environment
+	// variables, so without this there is no way to tell from the outside
+	// whether it is running, how often it looks or at what local hour it
+	// delivers. The topics are not logged: they are per user and they are the
+	// one thing in this module that behaves like a secret.
+	m.log.Info("prm module ready",
+		"db", dbPath, "api", api.Base,
+		"reminder_hour", cfg.PRM.ReminderHour, "check_every", cfg.PRM.CheckEvery,
+		"ntfy", cfg.PRM.NtfyURL)
 	return m, nil
 }
 
