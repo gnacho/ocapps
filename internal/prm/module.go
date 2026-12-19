@@ -21,8 +21,10 @@ import (
 	"github.com/gnacho/ocapps/internal/common/config"
 	oclog "github.com/gnacho/ocapps/internal/common/log"
 	commonmodule "github.com/gnacho/ocapps/internal/common/module"
+	"github.com/gnacho/ocapps/internal/common/notify"
 	commonstore "github.com/gnacho/ocapps/internal/common/store"
 	"github.com/gnacho/ocapps/internal/prm/api"
+	"github.com/gnacho/ocapps/internal/prm/delivery"
 	"github.com/gnacho/ocapps/internal/prm/store"
 )
 
@@ -34,6 +36,7 @@ type prmModule struct {
 	log     *slog.Logger
 	db      *sql.DB
 	server  *api.Server
+	engine  *delivery.Engine
 }
 
 // New builds the prm module. An error here must degrade the namespace to 503
@@ -62,6 +65,11 @@ func New(cfg *config.Config, logger *slog.Logger, validator *auth.GraphValidator
 
 	m.db = db
 	m.server = api.NewServer(api.Base, st, validator, m.log)
+	// The notifier carries no topic: in prm the topic is per user and comes
+	// from prm_settings on every delivery, because a shared one would announce
+	// somebody's private contact list on another user's phone.
+	m.engine = delivery.New(st, notify.New(cfg.PRM.NtfyURL, "", m.log),
+		cfg.PRM.ReminderHour, cfg.PRM.CheckEvery, nil, m.log)
 	return m, nil
 }
 
@@ -78,11 +86,15 @@ func (m *prmModule) Register(mux *http.ServeMux) {
 	mux.Handle(api.Base, m.server.Router())
 }
 
-// Run has no background tasks yet: reminder delivery is a later phase. It
-// blocks until cancellation.
+// Run drives the reminder delivery engine until cancellation. A disabled
+// module, or one that failed to initialise, still blocks: the process wiring
+// expects Run to return only when the context is done.
 func (m *prmModule) Run(ctx context.Context) error {
-	<-ctx.Done()
-	return nil
+	if !m.enabled || m.engine == nil {
+		<-ctx.Done()
+		return nil
+	}
+	return m.engine.Run(ctx)
 }
 
 // Healthy pings the module database.
