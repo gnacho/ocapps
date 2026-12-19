@@ -11,7 +11,7 @@ import (
 const feedCols = `f.id, f.url, f.title, f.favicon, f.added, f.next_update, f.folder_id,
 	COALESCE(c.unread, 0), f.ordering, f.link, f.pinned, f.update_error_count,
 	NULLIF(f.last_update_error, ''), f.no_new_streak, f.user_id, f.url_hash, f.full_content, f.retention_days, f.is_podcast,
-	f.auth_user, f.auth_pass`
+	f.auth_user, f.auth_pass, f.http_etag, f.http_last_modified`
 
 const feedSelect = `SELECT ` + feedCols + `
 	FROM feeds f
@@ -25,7 +25,7 @@ func scanFeed(row interface{ Scan(...any) error }) (*Feed, error) {
 	err := row.Scan(&f.ID, &f.URL, &f.Title, &f.FaviconLink, &f.Added, &f.NextUpdateTime,
 		&f.FolderID, &f.UnreadCount, &f.Ordering, &f.Link, &pinned,
 		&f.UpdateErrorCount, &lastErr, &f.NoNewStreak, &f.UserID, &f.URLHash, &full, &retention, &podcast,
-		&f.AuthUser, &f.AuthPassEnc)
+		&f.AuthUser, &f.AuthPassEnc, &f.HTTPETag, &f.HTTPLastModified)
 	if err != nil {
 		return nil, err
 	}
@@ -215,6 +215,26 @@ func boolInt(b bool) int {
 
 func (s *Store) RecordFeedError(feedID int64, msg string) error {
 	_, err := s.db.Exec(`UPDATE feeds SET update_error_count = update_error_count + 1, last_update_error = ? WHERE id = ?`, msg, feedID)
+	return err
+}
+
+// RecordFeedNoChange marks a refresh that ended in a 304 Not Modified (the feed
+// did not change, conditional GET #94). It replicates exactly what a
+// ReplaceFeedItems with zero new items does on the no-novelty path: it clears
+// the feed error and increments no_new_streak so the adaptive scheduler backs
+// off the same way it would after an unchanged full refresh. The title/link and
+// the full_content/is_podcast flags are left untouched (there is nothing parsed
+// to update them with, and MAX(full_content, false) would be a no-op anyway).
+func (s *Store) RecordFeedNoChange(feedID int64) error {
+	_, err := s.db.Exec(`UPDATE feeds SET update_error_count = 0, last_update_error = '', no_new_streak = no_new_streak + 1 WHERE id = ?`, feedID)
+	return err
+}
+
+// SetFeedHTTPCache persists the HTTP validators (ETag/Last-Modified) of the
+// last 200 response so the next refresh can send a conditional request (#94).
+// Passing empty strings clears them (the server stopped sending validators).
+func (s *Store) SetFeedHTTPCache(feedID int64, etag, lastModified string) error {
+	_, err := s.db.Exec(`UPDATE feeds SET http_etag = ?, http_last_modified = ? WHERE id = ?`, etag, lastModified, feedID)
 	return err
 }
 

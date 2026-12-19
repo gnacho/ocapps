@@ -1,8 +1,8 @@
 // Package store: domain store of the news module on top of the shared *sql.DB
 // (SPEC §2.1/§5). Opening (unified pragmas) and the migrations runner
 // live in internal/common/store, here only the embed of
-// the 18 news migrations and the domain operations remain. The live DB comes
-// with user_version=18 -> Migrate is a no-op (SPEC §5.3).
+// the 19 news migrations and the domain operations remain. The live DB comes
+// with user_version=19 -> Migrate is a no-op (SPEC §5.3).
 package store
 
 import (

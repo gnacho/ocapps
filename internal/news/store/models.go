@@ -44,6 +44,8 @@ type Feed struct {
 	AuthUser         string  `json:"authUser"`  // feed Basic user ("" = no auth)
 	AuthPassEnc      string  `json:"-"`         // encrypted password (internal/cred), NEVER exposed by the API
 	Hub              string  `json:"-"`         // WebSub hub detected in the feed (#44)
+	HTTPETag         string  `json:"-"`         // ETag validator of the last fetch (conditional GET, #94)
+	HTTPLastModified string  `json:"-"`         // Last-Modified validator of the last fetch (conditional GET, #94)
 }
 
 // FeedFilter: keywords that discard articles from a feed (News 28.4.0).

@@ -207,15 +207,15 @@ func TestFetchBasicAuth(t *testing.T) {
 	h := NewHTTPFetcherAllowLocal(5 * time.Second)
 
 	// no credentials -> 401 -> ErrAuthRequired
-	if _, _, err := h.Fetch(context.Background(), srv.URL, "", ""); !errors.Is(err, ErrAuthRequired) {
+	if _, _, _, err := h.Fetch(context.Background(), srv.URL, "", "", Validators{}); !errors.Is(err, ErrAuthRequired) {
 		t.Fatalf("without creds expected ErrAuthRequired: %v", err)
 	}
 	// wrong credentials -> ErrAuthRequired
-	if _, _, err := h.Fetch(context.Background(), srv.URL, "reader", "bad"); !errors.Is(err, ErrAuthRequired) {
+	if _, _, _, err := h.Fetch(context.Background(), srv.URL, "reader", "bad", Validators{}); !errors.Is(err, ErrAuthRequired) {
 		t.Fatalf("wrong creds expected ErrAuthRequired: %v", err)
 	}
 	// right credentials -> feed parsed
-	f, items, err := h.Fetch(context.Background(), srv.URL, "reader", "s3cret")
+	f, items, _, err := h.Fetch(context.Background(), srv.URL, "reader", "s3cret", Validators{})
 	if err != nil {
 		t.Fatalf("with creds: %v", err)
 	}
