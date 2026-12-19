@@ -11,16 +11,21 @@ import (
 // than deleting silently on a failed lookup, which would turn one unreachable
 // server into data loss, orphans are reported and purged on request.
 type Orphan struct {
-	Contact    string `json:"contact"`
-	Notes      int    `json:"notes"`
-	Dates      int    `json:"dates"`
-	Reminders  int    `json:"reminders"`
-	Activities int    `json:"activities"`
-	Tasks      int    `json:"tasks"`
+	Contact       string `json:"contact"`
+	Notes         int    `json:"notes"`
+	Dates         int    `json:"dates"`
+	Reminders     int    `json:"reminders"`
+	Activities    int    `json:"activities"`
+	Tasks         int    `json:"tasks"`
+	Relationships int    `json:"relationships"`
 }
 
 // prmTables are the tables scoped by (user, book, contact). Purging a contact
 // means deleting from all of them.
+//
+// `relationships` is NOT one of them: it names a contact in two columns, so
+// every loop over prmTables has a companion statement for it. Adding it here
+// would silently match only one of its two ends.
 var prmTables = []string{"notes", "important_dates", "reminders", "activities", "tasks"}
 
 // Contacts lists every contact UID with some PRM state in an address book.
@@ -29,11 +34,18 @@ func (s *Store) Contacts(b BookScope) ([]string, error) {
 		return nil, err
 	}
 	var union []string
-	args := make([]any, 0, len(prmTables)*2)
+	args := make([]any, 0, len(prmTables)*2+4)
 	for _, t := range prmTables {
 		union = append(union, `SELECT contact FROM `+t+` WHERE user = ? AND book = ?`)
 		args = append(args, b.User, b.Book)
 	}
+	// Both ends of a relationship count as a contact with state, or deleting
+	// the contact that was only ever somebody else's "other" would go unseen.
+	union = append(union,
+		`SELECT contact FROM relationships WHERE user = ? AND book = ?`,
+		`SELECT other_contact FROM relationships WHERE user = ? AND book = ? AND other_contact IS NOT NULL`)
+	args = append(args, b.User, b.Book, b.User, b.Book)
+
 	rows, err := s.db.Query(strings.Join(union, " UNION ")+` ORDER BY contact`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("prm: list contacts: %w", err)
@@ -81,32 +93,46 @@ func (s *Store) Orphans(b BookScope, alive []string) ([]Orphan, error) {
 		if known[uid] {
 			continue
 		}
-		o := Orphan{Contact: uid}
-		counts, err := s.countsOf(b, uid)
+		o, err := s.countsOf(b, uid)
 		if err != nil {
 			return nil, err
 		}
-		o.Notes, o.Dates, o.Reminders, o.Activities, o.Tasks = counts[0], counts[1], counts[2], counts[3], counts[4]
 		out = append(out, o)
 	}
 	return out, nil
 }
 
-// countsOf returns how many rows a contact has in each table of prmTables, in
-// that order.
-func (s *Store) countsOf(b BookScope, contact string) ([5]int, error) {
-	var counts [5]int
-	for i, t := range prmTables {
-		var n int
-		err := s.db.QueryRow(
-			`SELECT COUNT(*) FROM `+t+` WHERE user = ? AND book = ? AND contact = ?`,
-			b.User, b.Book, contact).Scan(&n)
-		if err != nil {
-			return counts, fmt.Errorf("prm: count %s: %w", t, err)
-		}
-		counts[i] = n
+// countsOf returns how many rows of each kind a contact has, as the Orphan
+// the caller reports. The counters are addressed by name rather than by index
+// so that adding a table cannot silently shift them.
+func (s *Store) countsOf(b BookScope, contact string) (Orphan, error) {
+	o := Orphan{Contact: contact}
+	into := map[string]*int{
+		"notes":           &o.Notes,
+		"important_dates": &o.Dates,
+		"reminders":       &o.Reminders,
+		"activities":      &o.Activities,
+		"tasks":           &o.Tasks,
 	}
-	return counts, nil
+	for _, t := range prmTables {
+		dst, ok := into[t]
+		if !ok {
+			return o, fmt.Errorf("prm: count %s: no counter for that table", t)
+		}
+		if err := s.db.QueryRow(
+			`SELECT COUNT(*) FROM `+t+` WHERE user = ? AND book = ? AND contact = ?`,
+			b.User, b.Book, contact).Scan(dst); err != nil {
+			return o, fmt.Errorf("prm: count %s: %w", t, err)
+		}
+	}
+	// A relationship counts for the contact at either of its two ends.
+	if err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM relationships
+		  WHERE user = ? AND book = ? AND (contact = ? OR other_contact = ?)`,
+		b.User, b.Book, contact, contact).Scan(&o.Relationships); err != nil {
+		return o, fmt.Errorf("prm: count relationships: %w", err)
+	}
+	return o, nil
 }
 
 // PurgeContacts deletes every PRM row of the given contacts in one
@@ -139,6 +165,22 @@ func (s *Store) PurgeContacts(b BookScope, contacts []string) (int64, error) {
 			}
 			total += n
 		}
+	}
+	// A relationship dies with either of its ends: the surviving contact would
+	// otherwise keep a link to a vCard that no longer exists.
+	for _, uid := range contacts {
+		res, err := tx.Exec(
+			`DELETE FROM relationships
+			  WHERE user = ? AND book = ? AND (contact = ? OR other_contact = ?)`,
+			b.User, b.Book, uid, uid)
+		if err != nil {
+			return 0, fmt.Errorf("prm: purge relationships: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, fmt.Errorf("prm: purge relationships: %w", err)
+		}
+		total += n
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("prm: purge: %w", err)
@@ -181,8 +223,55 @@ func (s *Store) MoveContact(user string, from Scope, to Scope) (int64, error) {
 		}
 		total += n
 	}
+
+	// Relationships, where the contact can sit in either column.
+	//
+	// Within one address book both ends are repointed, so a renamed UID keeps
+	// its family. Across books only the links to a free text name travel: the
+	// other end stays behind, and a vault is a closed world, so dragging the
+	// pair along would create an edge between two books. Those rows are left
+	// where they are rather than deleted, and the contact that left shows up
+	// in the origin book's orphan scan, which is visible and reversible.
+	relUpdates := []struct {
+		sql  string
+		args []any
+	}{
+		{`UPDATE relationships SET book = ?, contact = ?, updated_at = ?
+		   WHERE user = ? AND book = ? AND contact = ?` + sameBookOnly(from, to, "other_contact"),
+			[]any{to.Book, to.Contact, s.nowUnix(), user, from.Book, from.Contact}},
+		{`UPDATE relationships SET book = ?, other_contact = ?, updated_at = ?
+		   WHERE user = ? AND book = ? AND other_contact = ?` + sameBookOnly(from, to, "contact"),
+			[]any{to.Book, to.Contact, s.nowUnix(), user, from.Book, from.Contact}},
+	}
+	for _, u := range relUpdates {
+		res, err := tx.Exec(u.sql, u.args...)
+		if err != nil {
+			return 0, fmt.Errorf("prm: move contact in relationships: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, fmt.Errorf("prm: move contact in relationships: %w", err)
+		}
+		total += n
+	}
+
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("prm: move contact: %w", err)
 	}
 	return total, nil
+}
+
+// sameBookOnly adds the clause that keeps a cross book move from dragging the
+// other end of a relationship into a different address book. Moving within one
+// book adds nothing.
+func sameBookOnly(from, to Scope, otherEnd string) string {
+	if from.Book == to.Book {
+		return ""
+	}
+	if otherEnd == "contact" {
+		// The row is being moved by its `other_contact`; its `contact` end
+		// cannot follow, so there is nothing safe to move.
+		return " AND 0"
+	}
+	return " AND other_contact IS NULL"
 }
