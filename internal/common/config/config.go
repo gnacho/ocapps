@@ -32,6 +32,15 @@ const (
 
 	DefaultScanRoot  = "Fotos"
 	DefaultScanEvery = 5 * time.Minute
+
+	// Reminders are delivered at this local hour, not at next_at: next_at is
+	// midnight UTC of the day they are due, so firing on it means a phone
+	// buzzing at 01:00 in Madrid in winter. A reminder that wakes you up is
+	// worse than no reminder.
+	DefaultReminderHour = 9
+	// How often the engine looks for due reminders. Minutes of lateness do not
+	// matter for a birthday, and a tight loop on a SQLite file does.
+	DefaultPRMCheckEvery = 15 * time.Minute
 )
 
 // graphMeSuffix is the suffix that OCNOTES_GRAPH_URL carried glued to the root.
@@ -70,6 +79,16 @@ type NewsConfig struct {
 	PublicURL     string // WebSub callbacks
 	AuthUser      string // bootstrap admin in local mode
 	AuthPass      string
+}
+
+// PRMConfig: prm module (OCAPPS_PRM_*). Only the delivery side is configured
+// here: where to send a reminder is per user and lives in prm.db, because one
+// topic for the whole instance would deliver somebody's private contact list to
+// another user's phone.
+type PRMConfig struct {
+	NtfyURL      string        // ntfy server, the topic is per user
+	ReminderHour int           // 0-23, local hour a due reminder is delivered at
+	CheckEvery   time.Duration // > 0, how often due reminders are looked for
 }
 
 // Retention derives the retention duration (0 = disabled).
@@ -134,6 +153,7 @@ type Config struct {
 	News   NewsConfig
 	Notes  NotesConfig
 	Photos PhotosConfig
+	PRM    PRMConfig
 
 	// Legacy: legacy variables in use (already logged one by one with Warn).
 	Legacy []LegacyUse
@@ -405,6 +425,23 @@ func Load() (*Config, error) {
 	// --- notes ---
 	c.Notes = NotesConfig{
 		Owner: l.get("OCAPPS_NOTES_OWNER", "OCNOTES_OWNER", ""),
+	}
+
+	// --- prm (errors -> the module degrades, §3.3) ---
+	c.PRM = PRMConfig{NtfyURL: l.get("OCAPPS_PRM_NTFY_URL", "", DefaultNtfyURL)}
+	var prmErrs []error
+	if c.PRM.ReminderHour, err = l.intVar("OCAPPS_PRM_REMINDER_HOUR", "", DefaultReminderHour); err != nil {
+		prmErrs = append(prmErrs, err)
+	} else if c.PRM.ReminderHour < 0 || c.PRM.ReminderHour > 23 {
+		prmErrs = append(prmErrs, fmt.Errorf("OCAPPS_PRM_REMINDER_HOUR must be between 0 and 23 (got %d)", c.PRM.ReminderHour))
+	}
+	if c.PRM.CheckEvery, err = l.dur("OCAPPS_PRM_CHECK_EVERY", "", DefaultPRMCheckEvery); err != nil {
+		prmErrs = append(prmErrs, err)
+	} else if c.PRM.CheckEvery <= 0 {
+		prmErrs = append(prmErrs, fmt.Errorf("OCAPPS_PRM_CHECK_EVERY must be > 0 (got %s)", c.PRM.CheckEvery))
+	}
+	if len(prmErrs) > 0 {
+		c.moduleErrs["prm"] = errorsJoin(prmErrs...)
 	}
 
 	// --- photos multi-tenant (H8): there is NO mandatory user anymore (§3.3/§6.2) ---

@@ -388,6 +388,9 @@ versions, up to 0.3.0) > default. Full table with legacy names and notes: SPEC
 | `OCAPPS_NEWS_ENABLED` / `OCAPPS_NOTES_ENABLED` / `OCAPPS_PHOTOS_ENABLED` | `true` | Disable a module without uninstalling |
 | `OCAPPS_PRM_ENABLED` | `false` | Personal relationship state for the contacts app (notes, important dates, reminders, activities, tasks, relationships, gifts, debts, pets, life events and a journal attached to a
 CardDAV contact). Opt-in: an upgrade never exposes the namespace by itself |
+| `OCAPPS_PRM_NTFY_URL` | `https://ntfy.sh` | ntfy server reminders are delivered through. The topic is **per user** and set from the app, not here: one topic for the instance would put somebody's contact list on another user's phone |
+| `OCAPPS_PRM_REMINDER_HOUR` | `9` | Local hour a reminder due today is delivered at. Not midnight, which is when its civil date starts |
+| `OCAPPS_PRM_CHECK_EVERY` | `15m` | How often due reminders are looked for |
 | `OCAPPS_NEWS_FEED_INTERVAL` | `15m` | Feed refresh (<= `MAX_GAP`) |
 | `OCAPPS_NEWS_MAX_GAP` | `6h` | Maximum gap before a resync |
 | `OCAPPS_NEWS_FETCH_TIMEOUT` | `20s` | HTTP timeout for feed downloads |

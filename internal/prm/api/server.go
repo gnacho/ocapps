@@ -130,6 +130,8 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("GET "+b+"debts/balances", s.handleDebtBalances)
 	mux.HandleFunc("GET "+b+"pet-species", s.handlePetSpecies)
 	mux.HandleFunc("GET "+b+"timeline", s.handleTimeline)
+	mux.HandleFunc("GET "+b+"settings", s.handleGetSettings)
+	mux.HandleFunc("PUT "+b+"settings", s.handleSetSettings)
 	mux.HandleFunc("GET "+b+"summary", s.handleSummary)
 	mux.HandleFunc("GET "+b+"contacts", s.handleContacts)
 	mux.HandleFunc("POST "+b+"orphans/scan", s.handleScanOrphans)
@@ -242,6 +244,18 @@ func (s *Server) bookScope(r *http.Request) (store.BookScope, error) {
 		return store.BookScope{}, httpx.NewError(http.StatusBadRequest, "invalid_scope", "book query parameter is required")
 	}
 	return b, nil
+}
+
+// userScope reads just the authenticated user, for the routes that are not
+// about a contact or an address book. Settings belong to the person, not to a
+// vault: a reminder is delivered to a phone, and somebody has one phone however
+// many address books they keep.
+func (s *Server) userScope(r *http.Request) (string, error) {
+	user := currentUser(r)
+	if user == "" {
+		return "", httpx.NewError(http.StatusUnauthorized, "unauthorized", "missing authenticated user")
+	}
+	return user, nil
 }
 
 // itemRef reads the owner and the row id of an item route.

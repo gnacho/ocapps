@@ -1,5 +1,11 @@
 // Package notify: push notifications through ntfy (https://ntfy.sh or a
-// self-hosted server). The topic can be global (env) or per user (user_settings).
+// self-hosted server).
+//
+// It lives in common rather than in a module because nothing in it is specific
+// to one: news publishes new articles here and prm delivers reminders. Who owns
+// a topic, and whether it is global or per user, is the caller's decision - news
+// falls back to an env-wide topic because an article is public, prm requires a
+// per-user one because a reminder is somebody's private contact list.
 package notify
 
 import (
