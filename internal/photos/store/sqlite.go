@@ -930,6 +930,34 @@ func (s *Store) AlbumAssets(ctx context.Context, owner string, albumID int64) ([
 	return out, rows.Err()
 }
 
+// AlbumsOfAsset: albums of the owner that contain the asset. Answers in one
+// query what the client used to resolve with one listing per album. IDOR ->
+// ErrNoRows: an asset that does not exist and a foreign one are the same thing.
+func (s *Store) AlbumsOfAsset(ctx context.Context, owner string, assetID int64) ([]Album, error) {
+	var one int
+	if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM assets WHERE id=? AND owner=?`, assetID, owner).Scan(&one); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT a.id, a.name, a.created_at
+		FROM albums a JOIN album_assets aa ON aa.album_id = a.id
+		WHERE a.owner = ? AND aa.asset_id = ?
+		ORDER BY a.name COLLATE NOCASE`, owner, assetID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []Album{}
+	for rows.Next() {
+		var al Album
+		if err := rows.Scan(&al.ID, &al.Name, &al.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, al)
+	}
+	return out, rows.Err()
+}
+
 // AddToAlbum adds assets to an album checking that the album AND ALL the assets
 // belong to the owner, if any of them does not, sql.ErrNoRows (IDOR rule, H8:
 // "does not exist" and "is foreign" are not distinguished).
@@ -1017,6 +1045,29 @@ func (s *Store) PlaceClusters(ctx context.Context, owner string, decimals int) (
 			 ORDER BY taken_at DESC LIMIT 1`, owner, decimals, out[i].Lat, decimals, out[i].Lon).Scan(&out[i].CoverID)
 	}
 	return out, nil
+}
+
+// AssetsByPlace: photos of the owner whose coordinates, rounded to `decimals`
+// decimals, match the cluster. It must round with the same number of decimals as
+// PlaceClusters or the gallery and the card of a place disagree on the count.
+func (s *Store) AssetsByPlace(ctx context.Context, owner string, lat, lon float64, decimals int) ([]Asset, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+assetCols+` FROM assets
+		WHERE owner = ? AND deleted_at IS NULL AND lat IS NOT NULL
+		  AND round(lat,?) = ? AND round(lon,?) = ?
+		ORDER BY taken_at DESC`, owner, decimals, lat, decimals, lon)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []Asset{}
+	for rows.Next() {
+		a, err := scanAsset(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // --- Tags ---
