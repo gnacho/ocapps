@@ -1,6 +1,7 @@
 package prm
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,5 +125,39 @@ func TestNewFailsOnAnUnusableDataDir(t *testing.T) {
 	}
 	if _, err := New(&config.Config{Common: config.Common{PRMEnabled: true, PRMDataDir: file}}, quietLogger(), nil); err == nil {
 		t.Fatal("New succeeded with an unusable data directory")
+	}
+}
+
+// TestEnabledModuleSaysWhatDeliveryWillDo: reminder delivery is a background
+// loop driven by three environment variables, so a module that starts silently
+// gives an operator no way to tell whether it is on. The values are asserted,
+// not just the message, because a line that prints the wrong hour is worse than
+// no line at all.
+func TestEnabledModuleSaysWhatDeliveryWillDo(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	cfg := &config.Config{
+		Common: config.Common{PRMEnabled: true, PRMDataDir: t.TempDir()},
+		PRM:    config.PRMConfig{NtfyURL: "https://ntfy.example.com", ReminderHour: 7, CheckEvery: 20 * time.Minute},
+	}
+	if _, err := New(cfg, log, nil); err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	out := buf.String()
+	for _, want := range []string{
+		"prm module ready",
+		"reminder_hour=7",
+		"check_every=20m0s",
+		"ntfy=https://ntfy.example.com",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the startup line does not carry %q\n%s", want, out)
+		}
+	}
+	// A per-user topic is the one value in this module that behaves like a
+	// secret, so it must not end up in the journal.
+	if strings.Contains(out, "topic") {
+		t.Errorf("the startup line mentions a topic\n%s", out)
 	}
 }
