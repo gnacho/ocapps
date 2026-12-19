@@ -15,6 +15,7 @@ import (
 	_ "image/png"
 	"log/slog"
 	"strconv"
+	"time"
 
 	"github.com/gen2brain/h265/heic"
 	"github.com/gnacho/ocapps/internal/common/webdav"
@@ -158,8 +159,13 @@ func (w *Worker) heicExifPayload(ctx context.Context, dav *webdav.Client, href s
 // parseExif fills res with the camera/exposure/geo fields of the EXIF (valid
 // both for JPEG and for the raw TIFF stream of a HEIC).
 func parseExif(x *exif.Exif, res *store.ExifResult) {
-	if tm, err := x.DateTime(); err == nil {
+	// Not x.DateTime(): upstream resolves the zoneless EXIF wall clock with
+	// time.Local, so the instant a photo gets depends on the timezone of the
+	// machine that indexed it (issue #113). takenAt reads the offset the camera
+	// recorded when there is one, and says so when there is not.
+	if tm, offset, ok := takenAt(x, time.Local); ok {
 		res.TakenAt = &tm
+		res.TakenOffset = offset
 	}
 	if v, err := x.Get(exif.Make); err == nil {
 		make_, _ := v.StringVal()
@@ -169,7 +175,8 @@ func parseExif(x *exif.Exif, res *store.ExifResult) {
 		}
 		res.Camera = trimJoin(make_, model)
 	}
-	// LensModel (0xA434) is not mapped in this version of goexif, it is skipped.
+	// LensModel (0xA434) is not mapped in this fork of goexif, it is skipped.
+	// The three OffsetTime tags are, which is what takenAt reads (issue #113).
 	if v, err := x.Get(exif.ISOSpeedRatings); err == nil {
 		if n, err := v.Int(0); err == nil {
 			res.ISO = n

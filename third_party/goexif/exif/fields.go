@@ -194,6 +194,15 @@ var exifFields = map[uint16]FieldName{
 	0x9291: SubSecTimeOriginal,
 	0x9292: SubSecTimeDigitized,
 
+	// Local fork, not upstream (issue #113). EXIF 2.31 added these three, and
+	// without them a date read out of a photo is a wall clock with no zone:
+	// upstream resolves that with the server's own timezone, so the same photo
+	// gets a different instant depending on which machine indexed it, and a
+	// photo taken abroad lands on the wrong day.
+	0x9010: OffsetTime,
+	0x9011: OffsetTimeOriginal,
+	0x9012: OffsetTimeDigitized,
+
 	0xA420: ImageUniqueID,
 
 	// picture conditions
@@ -287,3 +296,15 @@ var thumbnailFields = map[uint16]FieldName{
 	0x0201: ThumbJPEGInterchangeFormat,
 	0x0202: ThumbJPEGInterchangeFormatLength,
 }
+
+// Local fork, not upstream (issue #113): the UTC offset the camera recorded
+// alongside each of the three timestamps, written as "+02:00".
+//
+// These live in their own block rather than in the list above so that gofmt
+// does not realign a hundred lines of vendored code around three new names,
+// which would bury the actual change in any future diff against upstream.
+const (
+	OffsetTime          = "OffsetTime"
+	OffsetTimeOriginal  = "OffsetTimeOriginal"
+	OffsetTimeDigitized = "OffsetTimeDigitized"
+)
