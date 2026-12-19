@@ -89,11 +89,32 @@ func (s *Server) Router() http.Handler {
 		remove: s.store.DeleteRelationship,
 	})
 
+	s.collection(mux, "gifts", collectionHandlers{
+		list:   func(sc store.Scope) (any, error) { return s.store.ListGifts(sc) },
+		create: func(sc store.Scope, r *http.Request) (any, error) { return s.createGift(sc, r) },
+		update: func(user string, id int64, r *http.Request) (any, error) { return s.updateGift(user, id, r) },
+		remove: s.store.DeleteGift,
+	})
+	s.collection(mux, "debts", collectionHandlers{
+		list:   func(sc store.Scope) (any, error) { return s.store.ListDebts(sc) },
+		create: func(sc store.Scope, r *http.Request) (any, error) { return s.createDebt(sc, r) },
+		update: func(user string, id int64, r *http.Request) (any, error) { return s.updateDebt(user, id, r) },
+		remove: s.store.DeleteDebt,
+	})
+	s.collection(mux, "pets", collectionHandlers{
+		list:   func(sc store.Scope) (any, error) { return s.store.ListPets(sc) },
+		create: func(sc store.Scope, r *http.Request) (any, error) { return s.createPet(sc, r) },
+		update: func(user string, id int64, r *http.Request) (any, error) { return s.updatePet(user, id, r) },
+		remove: s.store.DeletePet,
+	})
+
 	mux.HandleFunc("POST "+b+"reminders/{id}/dismiss", s.handleDismissReminder)
 	mux.HandleFunc("GET "+b+"reminders/upcoming", s.handleUpcoming)
 	mux.HandleFunc("GET "+b+"tasks/open", s.handleOpenTasks)
 	mux.HandleFunc("GET "+b+"relationships/graph", s.handleRelationshipGraph)
 	mux.HandleFunc("GET "+b+"relationship-types", s.handleRelationshipTypes)
+	mux.HandleFunc("GET "+b+"debts/balances", s.handleDebtBalances)
+	mux.HandleFunc("GET "+b+"pet-species", s.handlePetSpecies)
 	mux.HandleFunc("GET "+b+"timeline", s.handleTimeline)
 	mux.HandleFunc("GET "+b+"summary", s.handleSummary)
 	mux.HandleFunc("GET "+b+"contacts", s.handleContacts)

@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"io/fs"
 	"path/filepath"
 	"testing"
 	"testing/fstest"
@@ -16,6 +17,30 @@ const (
 )
 
 func scopeFor(contact string) Scope { return Scope{User: userA, Book: book, Contact: contact} }
+
+// latestEmbeddedMigration is the highest version among the shipped migrations,
+// which is the user_version a fully migrated database must end at.
+func latestEmbeddedMigration(t *testing.T) int {
+	t.Helper()
+	files, err := fs.Glob(migrationsFS, "migrations/*.sql")
+	if err != nil {
+		t.Fatalf("list migrations: %v", err)
+	}
+	if len(files) == 0 {
+		t.Fatal("no migrations are embedded")
+	}
+	highest := 0
+	for _, f := range files {
+		v, err := migrationVersion(f)
+		if err != nil {
+			t.Fatalf("migrationVersion(%q): %v", f, err)
+		}
+		if v > highest {
+			highest = v
+		}
+	}
+	return highest
+}
 
 // TestRelationshipCatalogueInverts is the guard that keeps a relationship from
 // vanishing at one of its ends: every inverse must itself be a known type, and
@@ -542,8 +567,13 @@ func TestMigrationAddsRelationshipsToAnExistingDatabase(t *testing.T) {
 	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatalf("read user_version: %v", err)
 	}
-	if version != 2 {
-		t.Fatalf("user_version = %d after the upgrade, want 2", version)
+	// The expected version is read from the embedded migrations rather than
+	// written here. What this asserts is "opening the store applies every
+	// migration it ships with", which stays true as phases are added; a
+	// literal would have to be bumped by each one, and a number edited to make
+	// a test pass stops being an assertion.
+	if want := latestEmbeddedMigration(t); version != want {
+		t.Fatalf("user_version = %d after the upgrade, want %d", version, want)
 	}
 	notes, err := s.ListNotes(scopeFor(uid))
 	if err != nil {

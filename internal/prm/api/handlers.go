@@ -318,6 +318,80 @@ func (s *Server) handleRelationshipGraph(w http.ResponseWriter, r *http.Request)
 	s.respond(w, r, http.StatusOK, out, err)
 }
 
+func (s *Server) createGift(sc store.Scope, r *http.Request) (any, error) {
+	var in store.GiftInput
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	return s.store.CreateGift(sc, in)
+}
+
+func (s *Server) updateGift(user string, id int64, r *http.Request) (any, error) {
+	var in store.GiftInput
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	return s.store.UpdateGift(user, id, in)
+}
+
+func (s *Server) createDebt(sc store.Scope, r *http.Request) (any, error) {
+	var in store.DebtInput
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	return s.store.CreateDebt(sc, in)
+}
+
+func (s *Server) updateDebt(user string, id int64, r *http.Request) (any, error) {
+	var in store.DebtInput
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	return s.store.UpdateDebt(user, id, in)
+}
+
+// handleDebtBalances returns the outstanding totals of a contact, one entry per
+// currency.
+//
+// The totals are computed here rather than in the client because the client
+// would have to re-derive them on every edit, and because the rule that
+// currencies are never added together has to live where the money does. There
+// is no grand total for the same reason: this module has no exchange rates.
+func (s *Server) handleDebtBalances(w http.ResponseWriter, r *http.Request) {
+	sc, err := s.scope(r)
+	if err != nil {
+		httpx.ErrorStatus(w, r, err)
+		return
+	}
+	out, err := s.store.DebtBalances(sc)
+	s.respond(w, r, http.StatusOK, out, err)
+}
+
+func (s *Server) createPet(sc store.Scope, r *http.Request) (any, error) {
+	var in store.PetInput
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	return s.store.CreatePet(sc, in)
+}
+
+func (s *Server) updatePet(user string, id int64, r *http.Request) (any, error) {
+	var in store.PetInput
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	return s.store.UpdatePet(user, id, in)
+}
+
+// handlePetSpecies returns the pet species catalogue.
+//
+// Served for the same reason as the relationship types: the client turns a slug
+// into a translated label and an icon, and a slug it has no wording for is
+// shown as itself. The answer depends only on the build, so it needs no scope.
+func (s *Server) handlePetSpecies(w http.ResponseWriter, r *http.Request) {
+	httpx.WriteJSON(w, http.StatusOK, store.PetSpeciesCatalogue())
+}
+
 // intQuery parses an integer query parameter, falling back to def when it is
 // absent or malformed. A bad limit degrades into the default instead of a 400:
 // it is a hint, not part of the contract.
