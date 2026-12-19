@@ -9,6 +9,8 @@ const (
 	TimelineNote          = "note"
 	TimelineActivity      = "activity"
 	TimelineTaskCompleted = "task_completed"
+	TimelineLifeEvent     = "life_event"
+	TimelineJournal       = "journal"
 )
 
 // TimelineEntry is one event in the merged history of a contact. It is a
@@ -41,10 +43,17 @@ type TimelinePage struct {
 }
 
 // timelineQuery merges the sources that represent something that happened:
-// notes as they were written, activities as they were logged and tasks as
-// they were completed. Important dates are deliberately absent: they are a
+// notes as they were written, activities as they were logged, tasks as they
+// were completed, the life events this contact was at and the journal entries
+// that mention them. Important dates are deliberately absent: they are a
 // recurring property of the contact, not a point in its history, and they have
 // their own panel.
+//
+// The last two sources are reached through a child table rather than a contact
+// column, because neither belongs to one contact: a life event is shared by its
+// participants and a journal entry is about a day. `at` of those two is the
+// derived sort key of their civil date, which is why it can sit in the same
+// ordering as a real timestamp.
 const timelineQuery = `
 	SELECT 'note' AS kind, id, created_at AS at, title, body, emotion AS meta
 	  FROM notes
@@ -57,11 +66,23 @@ const timelineQuery = `
 	SELECT 'task_completed' AS kind, id, completed_at AS at, title, description AS body, '' AS meta
 	  FROM tasks
 	 WHERE user = ? AND book = ? AND contact = ? AND completed_at IS NOT NULL
+	UNION ALL
+	SELECT 'life_event' AS kind, e.id, e.at AS at, e.title, e.description AS body, e.type AS meta
+	  FROM life_events e
+	 WHERE e.user = ? AND e.book = ?
+	   AND EXISTS (SELECT 1 FROM life_event_participants p
+	                WHERE p.event_id = e.id AND p.contact = ?)
+	UNION ALL
+	SELECT 'journal' AS kind, j.id, j.at AS at, j.title, j.body, COALESCE(j.mood, '') AS meta
+	  FROM journal_entries j
+	 WHERE j.user = ? AND j.book = ?
+	   AND EXISTS (SELECT 1 FROM journal_entry_contacts m
+	                WHERE m.entry_id = j.id AND m.contact = ?)
 `
 
 // Timeline returns one page of the merged history of a contact, newest first.
 // A limit of 0 falls back to 50, and anything above 200 is capped: the page is
-// assembled from three sources, so an unbounded limit would read the whole
+// assembled from five sources, so an unbounded limit would read the whole
 // history of the contact into memory.
 func (s *Store) Timeline(sc Scope, cursor *TimelineCursor, limit int) (TimelinePage, error) {
 	if err := sc.Validate(); err != nil {
@@ -75,6 +96,8 @@ func (s *Store) Timeline(sc Scope, cursor *TimelineCursor, limit int) (TimelineP
 	}
 
 	args := []any{
+		sc.User, sc.Book, sc.Contact,
+		sc.User, sc.Book, sc.Contact,
 		sc.User, sc.Book, sc.Contact,
 		sc.User, sc.Book, sc.Contact,
 		sc.User, sc.Book, sc.Contact,

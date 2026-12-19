@@ -108,6 +108,20 @@ func (s *Server) Router() http.Handler {
 		remove: s.store.DeletePet,
 	})
 
+	// Life events and the journal belong to the address book rather than to a
+	// contact, so they are wired by hand: `contact` is a filter on them, not
+	// part of the scope. See narrative.go.
+	mux.HandleFunc("GET "+b+"life-events", s.handleListLifeEvents)
+	mux.HandleFunc("POST "+b+"life-events", s.handleCreateLifeEvent)
+	mux.HandleFunc("PUT "+b+"life-events/{id}", s.handleUpdateLifeEvent)
+	mux.HandleFunc("DELETE "+b+"life-events/{id}", s.handleDeleteLifeEvent)
+	mux.HandleFunc("GET "+b+"life-event-types", s.handleLifeEventTypes)
+	mux.HandleFunc("GET "+b+"journal", s.handleListJournal)
+	mux.HandleFunc("GET "+b+"journal/periods", s.handleJournalPeriods)
+	mux.HandleFunc("POST "+b+"journal", s.handleCreateJournalEntry)
+	mux.HandleFunc("PUT "+b+"journal/{id}", s.handleUpdateJournalEntry)
+	mux.HandleFunc("DELETE "+b+"journal/{id}", s.handleDeleteJournalEntry)
+
 	mux.HandleFunc("POST "+b+"reminders/{id}/dismiss", s.handleDismissReminder)
 	mux.HandleFunc("GET "+b+"reminders/upcoming", s.handleUpcoming)
 	mux.HandleFunc("GET "+b+"tasks/open", s.handleOpenTasks)

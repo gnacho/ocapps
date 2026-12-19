@@ -148,9 +148,10 @@ notices.
 [opencloud-contacts](https://github.com/gnacho/opencloud-contacts) address book
 for everything a vCard cannot hold: notes about a person, important dates,
 reminders, the encounters you log ("called her on Tuesday"), the tasks you owe
-them, how they are related to each other, and the things that belong to the
-relationship rather than to the person: gift ideas, money owed in either
-direction and their pets.
+them, how they are related to each other, the things that belong to the
+relationship rather than to the person (gift ideas, money owed in either
+direction and their pets), and the narrative of it: the life events they were
+part of and a dated journal.
 
 The module **owns no contact**. Identity stays in CardDAV and each row points at
 a contact by address book path plus vCard UID, which has two consequences worth
@@ -177,10 +178,14 @@ notes.
 | `GET relationships/graph?book=&contact=&depth=` | The family neighbourhood as nodes and edges (default depth 2, capped at 4) |
 | `GET debts/balances?book=&contact=` | Outstanding totals, **one entry per currency**, each with both directions and their difference |
 | `GET pet-species` | The pet species catalogue, `other` last |
+| `life-events`, `journal` | CRUD of the two book-scoped collections, where `contact` is a **filter** and not part of the scope |
+| `GET life-event-types` | The life event catalogue: every slug with its group, in the order the client renders the sections |
+| `GET journal?book=&year=&month=&q=&contact=` | Journal entries, newest day first; an unusable filter is ignored rather than refused |
+| `GET journal/periods?book=` | The years that hold entries, with their counts |
 | `POST reminders/{id}/dismiss` | Acknowledges a reminder and advances it to its next occurrence |
 | `GET reminders/upcoming?book=` | What is due in a window (default: the next 30 days) |
 | `GET tasks/open?book=` | Open tasks across the address book |
-| `GET timeline?book=&contact=` | Notes, activities and completed tasks merged, newest first, keyset paginated |
+| `GET timeline?book=&contact=` | Notes, activities, completed tasks, life events and journal mentions merged, newest first, keyset paginated |
 | `GET summary?book=` | Per contact: last activity, next reminder and counts, for the list view |
 | `GET contacts?book=`, `POST orphans/scan`, `POST orphans/purge`, `POST contacts/move` | Maintenance against what CardDAV actually holds |
 
@@ -210,6 +215,30 @@ Gifts, debts and pets hang off a single contact. Three rules are worth knowing:
   text, which is what keeps the catalogue short: an axolotl is `other` plus its
   name. Birth and death are **civil dates** with an optional year, held as
   parts, so no timezone can move a birthday by a day.
+
+Life events and the journal are the first rows here that are **not owned by one
+contact**, and that is the point of them:
+
+- A **life event** is one row with N participants, not a copy per person. Two
+  people who were at the same wedding read the same id, so a date corrected
+  from either page is corrected on both, and deleting it deletes the wedding:
+  the `DELETE` answers `200` with the participants it was removed from, rather
+  than a silent `204`, so a client can say who is about to lose it. A
+  participant is a UID or a free text name, like the far end of a
+  relationship. Its date is a civil date with the **year required** and the
+  month and day optional, the inverse of a pet's birthday, because the timeline
+  groups by year and "they moved, month unknown, in 2011" is worth keeping.
+- A **journal entry** belongs to a day, not to a person. It mentions the
+  contacts it is about, which is how it reaches their timelines, and most
+  entries mention nobody at all. Its date is a whole day and its `mood` is one
+  of five values or nothing: an entry written without one is not filed as `ok`,
+  which is an answer its writer did not give.
+
+The asymmetry shows up in `orphans/purge`. Purging a contact takes them off the
+guest list, and an event with nobody left at it goes with them, since it is
+reachable from no page. A journal entry that mentioned them loses the mention
+and **keeps the text**: it is somebody's writing about a day, and deleting it to
+tidy up an index would be the module destroying a diary.
 
 Addresses and possessions are deliberately **not** here. An address is the
 vCard's `ADR`, already synced by every CardDAV client, and giving it a second
@@ -357,7 +386,8 @@ versions, up to 0.3.0) > default. Full table with legacy names and notes: SPEC
 | `OCAPPS_LOG_LEVEL` | `info` | `debug\|info\|warn\|error` |
 | `OCAPPS_AUTH_MODE` | `opencloud` | `opencloud` (Graph) \| `local` (bcrypt, news only) |
 | `OCAPPS_NEWS_ENABLED` / `OCAPPS_NOTES_ENABLED` / `OCAPPS_PHOTOS_ENABLED` | `true` | Disable a module without uninstalling |
-| `OCAPPS_PRM_ENABLED` | `false` | Personal relationship state for the contacts app (notes, important dates, reminders, activities, tasks, relationships, gifts, debts and pets attached to a CardDAV contact). Opt-in: an upgrade never exposes the namespace by itself |
+| `OCAPPS_PRM_ENABLED` | `false` | Personal relationship state for the contacts app (notes, important dates, reminders, activities, tasks, relationships, gifts, debts, pets, life events and a journal attached to a
+CardDAV contact). Opt-in: an upgrade never exposes the namespace by itself |
 | `OCAPPS_NEWS_FEED_INTERVAL` | `15m` | Feed refresh (<= `MAX_GAP`) |
 | `OCAPPS_NEWS_MAX_GAP` | `6h` | Maximum gap before a resync |
 | `OCAPPS_NEWS_FETCH_TIMEOUT` | `20s` | HTTP timeout for feed downloads |

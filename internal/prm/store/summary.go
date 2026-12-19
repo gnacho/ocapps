@@ -20,6 +20,8 @@ type ContactSummary struct {
 	GiftIdeas      int    `json:"gift_ideas"`
 	OpenDebts      int    `json:"open_debts"`
 	Pets           int    `json:"pets"`
+	LifeEvents     int    `json:"life_events"`
+	JournalEntries int    `json:"journal_entries"`
 }
 
 // BookSummary answers for a whole address book (a vault) in one round trip.
@@ -142,6 +144,28 @@ func (s *Store) Summary(b BookScope) (BookSummary, error) {
 	if err := s.countInto(b, `SELECT contact, COUNT(*) FROM pets
 	        WHERE user = ? AND book = ? GROUP BY contact`,
 		func(c *ContactSummary, n int) { c.Pets = n }, entry); err != nil {
+		return BookSummary{}, err
+	}
+
+	// Life events the contact was at. Counted through the participants, so an
+	// event with four people in it counts once for each of them: it is one
+	// event, and it is in four histories.
+	if err := s.countInto(b, `SELECT p.contact, COUNT(*) FROM life_event_participants p
+	        JOIN life_events e ON e.id = p.event_id
+	        WHERE e.user = ? AND e.book = ? AND p.contact IS NOT NULL
+	        GROUP BY p.contact`,
+		func(c *ContactSummary, n int) { c.LifeEvents = n }, entry); err != nil {
+		return BookSummary{}, err
+	}
+
+	// Journal entries that mention the contact. Entries that mention nobody,
+	// which is most of them, are in no contact's summary: the journal is read
+	// from the journal.
+	if err := s.countInto(b, `SELECT m.contact, COUNT(*) FROM journal_entry_contacts m
+	        JOIN journal_entries j ON j.id = m.entry_id
+	        WHERE j.user = ? AND j.book = ?
+	        GROUP BY m.contact`,
+		func(c *ContactSummary, n int) { c.JournalEntries = n }, entry); err != nil {
 		return BookSummary{}, err
 	}
 
