@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/gnacho/ocapps/internal/news/sanitize"
@@ -60,30 +61,33 @@ func indexItemFTS(tx *sql.Tx, id int64, title, body, url string) error {
 	return err
 }
 
-// BackfillFTS indexes every existing item into the FTS table. It is meant to
-// run once at module startup to cover the items that predate the FTS table
-// (their body needs Go to be stripped of HTML, so the migration leaves the
-// table empty). It is idempotent: when the index already has rows it is a
-// no-op. It processes the items in chunks so each transaction is short and the
-// single connection (MaxOpenConns=1) is released between chunks. onProgress,
-// if non-nil, is called after each chunk with the cumulative number of indexed
+// BackfillFTS indexes the items that are missing from the FTS table. It runs
+// at module startup to cover the items that predate the table (their body
+// needs Go to be stripped of HTML, so the migration leaves it empty).
+//
+// It asks for the items that are NOT in the index rather than walking every id
+// from zero, which is what makes it resumable: a restart in the middle of the
+// first run used to leave the rest of the library unindexed for good, because
+// the index already had rows and the next run took that as "done" while
+// SearchItems was already answering from FTS. Measured on a test library: 29 of
+// 30 items were left out. Being missing-driven also makes it idempotent with no
+// marker to keep, and it costs a join that is trivial next to stripping HTML
+// from every body.
+//
+// It processes the items in chunks so each transaction is short and the single
+// connection (MaxOpenConns=1) is released between chunks. onProgress, if
+// non-nil, is called after each chunk with the cumulative number of indexed
 // items (for progress logging). It returns the number of indexed items.
 func (s *Store) BackfillFTS(onProgress func(indexed int64)) (int64, error) {
-	ready, err := s.ftsReady()
-	if err != nil {
-		return 0, err
-	}
-	if ready {
-		return 0, nil // already filled (or a previous run started): nothing to do
-	}
-
 	const chunk = 500
-	var lastID int64
 	var indexed int64
+	var prevFirstID int64
 	for {
 		rows, err := s.db.Query(
-			`SELECT id, title, body, url FROM items WHERE id > ? ORDER BY id LIMIT ?`,
-			lastID, chunk)
+			`SELECT i.id, i.title, i.body, i.url
+			   FROM items i LEFT JOIN items_fts f ON f.rowid = i.id
+			  WHERE f.rowid IS NULL
+			  ORDER BY i.id LIMIT ?`, chunk)
 		if err != nil {
 			return 0, err
 		}
@@ -110,6 +114,12 @@ func (s *Store) BackfillFTS(onProgress func(indexed int64)) (int64, error) {
 		if len(recs) == 0 {
 			break
 		}
+		// If the same chunk comes back twice the writes are not sticking, and
+		// asking for the missing rows would loop forever. Fail loudly instead.
+		if recs[0].id == prevFirstID {
+			return indexed, fmt.Errorf("news: FTS backfill stalled at item %d", recs[0].id)
+		}
+		prevFirstID = recs[0].id
 		tx, err := s.db.Begin()
 		if err != nil {
 			return 0, err
@@ -123,7 +133,6 @@ func (s *Store) BackfillFTS(onProgress func(indexed int64)) (int64, error) {
 		if err := tx.Commit(); err != nil {
 			return 0, err
 		}
-		lastID = recs[len(recs)-1].id
 		indexed += int64(len(recs))
 		if onProgress != nil {
 			onProgress(indexed)

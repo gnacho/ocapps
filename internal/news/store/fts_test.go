@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -169,7 +170,7 @@ func TestBackfillFTSIdempotent(t *testing.T) {
 	if err != nil || n1 != 2 {
 		t.Fatalf("first backfill: n=%d err=%v", n1, err)
 	}
-	// the second run is a no-op (the index is no longer empty)
+	// the second run is a no-op (no item is missing from the index)
 	n2, err := st.BackfillFTS(nil)
 	if err != nil || n2 != 0 {
 		t.Fatalf("second backfill should be a no-op: n=%d err=%v", n2, err)
@@ -184,5 +185,69 @@ func TestBackfillFTSIdempotent(t *testing.T) {
 	}
 	if ft != it {
 		t.Fatalf("fts rows %d != items %d", ft, it)
+	}
+}
+
+// TestBackfillFTSResumesAfterInterruption: the backfill of an existing library
+// takes a while, so the process can die halfway through it. Treating "the
+// index has rows" as "the backfill finished" left the rest of the library
+// unindexed for good, while SearchItems was already answering from FTS, so the
+// older articles silently stopped being findable. Measured before the fix: 29
+// of 30 items left out.
+func TestBackfillFTSResumesAfterInterruption(t *testing.T) {
+	st, uid := newTestStore(t)
+	items := make([]NewItem, 0, 30)
+	for i := 0; i < 30; i++ {
+		items = append(items, NewItem{
+			GUID: fmt.Sprintf("g%02d", i), GUIDHash: fmt.Sprintf("h%02d", i),
+			Title: fmt.Sprintf("articulo %02d", i), URL: fmt.Sprintf("https://p.example/%02d", i),
+		})
+	}
+	if _, err := st.CreateFeed(uid, "https://p.example/f", nil, "p", "", "", items); err != nil {
+		t.Fatal(err)
+	}
+
+	// The state a backfill that died after its first chunk leaves behind: the
+	// index holds some rows, and the rest of the items are missing.
+	if _, err := st.db.Exec(`DELETE FROM items_fts`); err != nil {
+		t.Fatal(err)
+	}
+	var firstID int64
+	if err := st.db.QueryRow(`SELECT min(id) FROM items`).Scan(&firstID); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := st.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := indexItemFTS(tx, firstID, "articulo 00", "", "https://p.example/00"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	indexed, err := st.BackfillFTS(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if indexed != 29 {
+		t.Errorf("resumed backfill indexed %d items, want the 29 that were missing", indexed)
+	}
+
+	var missing int
+	if err := st.db.QueryRow(
+		`SELECT count(*) FROM items i LEFT JOIN items_fts f ON f.rowid = i.id WHERE f.rowid IS NULL`,
+	).Scan(&missing); err != nil {
+		t.Fatal(err)
+	}
+	if missing != 0 {
+		t.Fatalf("%d items left out of the index after resuming the backfill", missing)
+	}
+
+	// And the recovered items are actually searchable, which is the point.
+	res, err := st.SearchItems(ItemFilter{UserID: uid, Type: 3, GetRead: true}, "articulo", 100)
+	if err != nil || len(res) != 30 {
+		t.Fatalf("search after resuming: err=%v hits=%d, want 30", err, len(res))
 	}
 }
