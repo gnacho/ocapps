@@ -78,3 +78,7 @@ jobs:
         run: bash -n deploy/extensions-updater.sh
       - name: Tests (no root, no network)
         run: bash deploy/extensions-updater_test.sh
+      - name: Syntax check (thumbnail warm-up)
+        run: bash -n deploy/ocapps-thumb-warm.sh
+      - name: Tests (thumbnail warm-up)
+        run: bash deploy/ocapps-thumb-warm_test.sh

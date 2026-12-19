@@ -1,0 +1,29 @@
+[Unit]
+Description=Pre-generate the ocphotos thumbnail cache
+Documentation=file:/usr/local/sbin/ocapps-thumb-warm
+# The warm-up talks to the API over the loopback, so it needs the service up.
+# Wants and not Requires: if the backend is down this exits with an error,
+# which is information, rather than being silently cancelled.
+After=opencloud-apps.service
+Wants=opencloud-apps.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ocapps-thumb-warm --limit 200 --pause 0.1
+# Deliberately starved: this exists so thumbnails are not generated while
+# somebody is scrolling, and it would defeat the purpose to make the box
+# unresponsive while doing it. Measured on a 11.5k asset library: about one
+# minute of CPU and a 16 MB peak.
+Nice=15
+IOSchedulingClass=idle
+# A full library on a slow disk takes hours, and the default (90s) would kill
+# it long before it finished.
+TimeoutStartSec=6h
+
+# Type=oneshot means `systemctl start` blocks until it is done. To watch it
+# instead: systemctl start --no-block ocapps-thumb-warm; journalctl -fu ocapps-thumb-warm
+# To stop it: systemctl stop ocapps-thumb-warm
+#
+# No [Install] section and no timer on purpose. Warming up is something you do
+# after a cache version bump or a bulk import, not every week: a scheduled run
+# would spend hours re-requesting thumbnails that are already there.
