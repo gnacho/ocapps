@@ -181,6 +181,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+PublicPrefix+"/api/memories/highlights", s.highlights)
 	mux.HandleFunc("GET "+PublicPrefix+"/api/geo", s.geoHandler)
 	mux.HandleFunc("GET "+PublicPrefix+"/api/places", s.places)
+	mux.HandleFunc("GET "+PublicPrefix+"/api/places/assets", s.placeAssets)
 	mux.HandleFunc("GET "+PublicPrefix+"/api/tags", s.listTags)
 	mux.HandleFunc("GET "+PublicPrefix+"/api/tags/{tag}/assets", s.tagAssets)
 	mux.HandleFunc("GET "+PublicPrefix+"/api/assets/{id}/tags", s.assetTags)
@@ -192,6 +193,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH "+PublicPrefix+"/api/albums/{id}", s.renameAlbum)
 	mux.HandleFunc("DELETE "+PublicPrefix+"/api/albums/{id}", s.deleteAlbum)
 	mux.HandleFunc("GET "+PublicPrefix+"/api/albums/{id}/assets", s.albumAssets)
+	mux.HandleFunc("GET "+PublicPrefix+"/api/assets/{id}/albums", s.assetAlbums)
 	mux.HandleFunc("POST "+PublicPrefix+"/api/albums/{id}/assets", s.addToAlbum)
 	mux.HandleFunc("DELETE "+PublicPrefix+"/api/albums/{id}/assets/{assetId}", s.removeFromAlbum)
 	mux.HandleFunc("POST "+PublicPrefix+"/api/admin/rescan", s.rescan)
@@ -750,11 +752,16 @@ func (s *Server) geoHandler(w http.ResponseWriter, r *http.Request) {
 
 // --- Places ---
 
+// placeDecimals: decimals used to round coordinates into a place. Both /api/places
+// and /api/places/assets must use the same value or a place card and its gallery
+// disagree on the count. 2 decimals is roughly 1 km.
+const placeDecimals = 2
+
 // places: clusters of photos with GPS, with a name (cached reverse geocoding).
 // It geocodes at most 3 new places per request (Nominatim limit).
 func (s *Server) places(w http.ResponseWriter, r *http.Request) {
 	owner := OwnerFrom(r.Context())
-	clusters, err := s.st.PlaceClusters(r.Context(), owner, 2)
+	clusters, err := s.st.PlaceClusters(r.Context(), owner, placeDecimals)
 	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return
@@ -773,6 +780,29 @@ func (s *Server) places(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, map[string]any{"places": clusters})
+}
+
+// placeAssets: every photo of a place, resolved in SQL. Without it the client
+// downloads the library and filters by coordinates in the browser, which
+// silently truncates places that fall outside the window it asked for.
+func (s *Server) placeAssets(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	lat, errLat := strconv.ParseFloat(q.Get("lat"), 64)
+	lon, errLon := strconv.ParseFloat(q.Get("lon"), 64)
+	if errLat != nil || errLon != nil {
+		http.Error(w, "lat and lon required", 400)
+		return
+	}
+	if lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+		http.Error(w, "lat or lon out of range", 400)
+		return
+	}
+	list, err := s.st.AssetsByPlace(r.Context(), OwnerFrom(r.Context()), lat, lon, placeDecimals)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	writeJSON(w, map[string]any{"assets": list})
 }
 
 // --- Tags ---
@@ -973,6 +1003,18 @@ func (s *Server) albumAssets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"assets": list})
+}
+
+// assetAlbums: albums that contain the asset, in one query. The client used to
+// ask for every album listing and scan each one for the id.
+func (s *Server) assetAlbums(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	albums, err := s.st.AlbumsOfAsset(r.Context(), OwnerFrom(r.Context()), id)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"albums": albums})
 }
 
 func (s *Server) addToAlbum(w http.ResponseWriter, r *http.Request) {
