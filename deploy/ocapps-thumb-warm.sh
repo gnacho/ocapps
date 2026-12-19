@@ -86,7 +86,68 @@ photo_users() {
     [ -n "$user" ] && [ -n "$token" ] && printf '%s\t%s\n' "$user" "$token"
 }
 
-# credentials_file <user> <token>: a curl config file holding the credential.
+# CREDS_FILES: every credential file this run has created, so the trap below can
+# remove them however the script ends. CREDS_FILE is the last one created.
+#
+# A global, and the reason is not style: the obvious shape, `creds=$(make_file)`,
+# puts the function in a command substitution, which is a subshell, so anything
+# it records is discarded when that subshell exits. The first attempt at this
+# fix did exactly that and the trap had nothing to remove - caught by the test
+# asserting the list has two entries and getting zero.
+CREDS_FILES=""
+CREDS_FILE=""
+
+# cleanup removes the credential files. Installed as a script-level trap and not
+# as a RETURN trap inside the function that creates them, which is what the
+# first version did: a RETURN trap does not run when the process is signalled,
+# and `systemctl stop` on a Type=oneshot service signals it. Measured: six
+# 0600 files holding a working app token, one per interrupted run, left in /tmp
+# until the next reboot.
+cleanup() {
+    local file
+    for file in $CREDS_FILES; do
+        [ -n "$file" ] && rm -f "$file"
+    done
+    CREDS_FILES=""
+}
+# on_signal: clean up and then actually die from the signal.
+#
+# A trap that only cleans up is not enough, and this was measured: with one,
+# the script kept running for at least 20 seconds after SIGINT, because a trap
+# handler that does not exit simply returns to where it was. `systemctl stop`
+# would then wait out TimeoutStopSec and finish the job with SIGKILL, which
+# runs no trap at all - so the credential file survives anyway and the stop
+# takes a minute and a half.
+#
+# Resetting the handler and re-sending the signal, rather than `exit 143`, is
+# what makes the process die *of* the signal: systemd then reports
+# Result=signal with SIGTERM, which is what SuccessExitStatus=SIGTERM in the
+# unit accepts, and the exit status is honest about how it ended.
+on_signal() {
+    local sig=$1
+    cleanup
+    trap - "$sig"
+    kill -"$sig" $$
+}
+# SIGINT is trapped for a human pressing Ctrl-C. Note that it cannot work when
+# the script is started with `&` from a non-interactive shell: such a child
+# inherits SIGINT and SIGQUIT *ignored*, and a signal inherited as ignored
+# cannot be trapped. Measured while testing this, which is why the test does
+# not claim otherwise:
+#
+#   SigIgn: 0000000000001006   # SIGINT(2), SIGQUIT(3), SIGPIPE(13)
+#   SigCgt: 0000000000010000   # only SIGCHLD - the INT trap never installed
+#
+# It does not affect the unit: systemd execs it directly and stops it with
+# SIGTERM, which is trapped and verified on the instance.
+trap cleanup EXIT
+trap 'on_signal INT' INT
+trap 'on_signal TERM' TERM
+trap 'on_signal HUP' HUP
+
+# credentials_file <user> <token>: write a curl config file holding the
+# credential and leave its path in CREDS_FILE. It does not print the path, so
+# that callers cannot reintroduce the subshell described above.
 #
 # The token goes in a 0600 file instead of `curl -u`, because an argument is
 # visible in `ps` to every user on the box for as long as the request lasts,
@@ -105,7 +166,8 @@ credentials_file() {
     # silently widen it.
     file=$(umask 077 && mktemp "${TMPDIR:-/tmp}/ocapps-warm.XXXXXX")
     printf 'user = "%s:%s"\n' "$user" "$token" >"$file"
-    printf '%s' "$file"
+    CREDS_FILES="$CREDS_FILES $file"
+    CREDS_FILE="$file"
 }
 
 # asset_page <body>: "id takenAt" per asset, in the order the API returned them.
@@ -125,9 +187,8 @@ for a in d.get("assets") or []:
 warm_user() {
     local user=$1 token=$2 api creds total=0 before_taken=0 before_id=0
     api=$(api_base)
-    creds=$(credentials_file "$user" "$token")
-    # shellcheck disable=SC2064  # expand now: the path must survive the local
-    trap "rm -f '$creds'" RETURN
+    credentials_file "$user" "$token"
+    creds=$CREDS_FILE
 
     printf 'warming up thumbnails for %s (w=%s, page %s)\n' "$user" "$WIDTH" "$PAGE"
     while :; do
@@ -172,6 +233,12 @@ warm_user() {
         printf '  %s thumbnails\n' "$total"
         sleep "$PAUSE"
     done
+    # Removed as soon as this user is done rather than waiting for the trap: on
+    # a multi-user instance there is no reason for the first user's credential
+    # to stay on disk while the second one is being warmed. The path stays in
+    # CREDS_FILES, because rm -f on a file that is already gone is a no-op and
+    # editing the list would be a lot of fragile string surgery to save that.
+    rm -f "$creds"
     printf 'done: %s assets walked for %s\n' "$total" "$user"
 }
 
