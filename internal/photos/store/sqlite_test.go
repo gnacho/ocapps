@@ -50,12 +50,12 @@ func TestStoreRoundtrip(t *testing.T) {
 		t.Fatalf("favs: %d", len(favs))
 	}
 
-	otd, err := st.OnThisDay(ctx, owner, int(now.Month()), now.Day(), now.Year(), 0)
+	otd, err := st.OnThisDay(ctx, owner, now, 0)
 	if err != nil || len(otd) != 1 {
 		t.Fatalf("onThisDay: %d %v", len(otd), err)
 	}
 	// with a +-3 range it must still find the one from the same day
-	otdR, err := st.OnThisDay(ctx, owner, int(now.Month()), now.Day(), now.Year(), 3)
+	otdR, err := st.OnThisDay(ctx, owner, now, 3)
 	if err != nil || len(otdR) != 1 {
 		t.Fatalf("onThisDay range: %d %v", len(otdR), err)
 	}

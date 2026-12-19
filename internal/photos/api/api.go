@@ -700,7 +700,7 @@ func (s *Server) onThisDay(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	now := time.Now()
-	list, err := s.st.OnThisDay(r.Context(), OwnerFrom(r.Context()), int(now.Month()), now.Day(), now.Year(), days)
+	list, err := s.st.OnThisDay(r.Context(), OwnerFrom(r.Context()), now, days)
 	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return
@@ -714,11 +714,11 @@ func (s *Server) highlights(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	ctx := r.Context()
 	owner := OwnerFrom(ctx)
-	if list, err := s.st.OnThisDay(ctx, owner, int(now.Month()), now.Day(), now.Year(), 3); err == nil && len(list) > 0 {
+	if list, err := s.st.OnThisDay(ctx, owner, now, 3); err == nil && len(list) > 0 {
 		writeJSON(w, map[string]any{"scope": "day", "assets": list})
 		return
 	}
-	if list, err := s.st.OnThisMonth(ctx, owner, int(now.Month()), now.Year(), 60); err == nil && len(list) > 0 {
+	if list, err := s.st.OnThisMonth(ctx, owner, now, 60); err == nil && len(list) > 0 {
 		writeJSON(w, map[string]any{"scope": "month", "assets": list})
 		return
 	}

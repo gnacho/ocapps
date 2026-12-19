@@ -21,6 +21,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -712,24 +713,54 @@ func (s *Store) AllPHashes(ctx context.Context, owner string) (map[int64]string,
 	return out, rows.Err()
 }
 
-// OnThisDay: photos of this month-day (or +-dayRange days) in previous years.
-func (s *Store) OnThisDay(ctx context.Context, owner string, month, day, thisYear, dayRange int) ([]Asset, error) {
-	// (month, day) pairs of the range, skipping duplicates
+// dayPairs returns the (month, day) pairs within dayRange days of month-day,
+// without duplicates. The reference year is a leap one so that a range around
+// the end of February keeps the 29th.
+func dayPairs(month, day, dayRange int) map[[2]int]bool {
 	base := time.Date(2000, time.Month(month), day, 12, 0, 0, 0, time.UTC)
-	seen := map[[2]int]bool{}
-	var conds []string
-	args := []any{owner}
+	out := map[[2]int]bool{}
 	for j := -dayRange; j <= dayRange; j++ {
 		t := base.AddDate(0, 0, j)
-		k := [2]int{int(t.Month()), t.Day()}
-		if seen[k] {
-			continue
+		out[[2]int{int(t.Month()), t.Day()}] = true
+	}
+	return out
+}
+
+// sortedPairs is dayPairs' output as a deterministic slice, for query building.
+func sortedPairs(set map[[2]int]bool) [][2]int {
+	out := make([][2]int, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i][0] != out[j][0] {
+			return out[i][0] < out[j][0]
 		}
-		seen[k] = true
+		return out[i][1] < out[j][1]
+	})
+	return out
+}
+
+// OnThisDay: photos of now's month-day (or +-dayRange days) in previous years.
+//
+// The calendar day and the timezone both come from now, so a caller passing its
+// local clock gets its local days. SQLite can only break a timestamp down in
+// UTC (strftime ... 'unixepoch'), and the driver's 'localtime' follows the
+// process timezone rather than Go's, so the query is only a prefilter: it is
+// widened by one day and one year on each side to cover any offset, and the
+// exact day is then decided in Go with now's own Location.
+func (s *Store) OnThisDay(ctx context.Context, owner string, now time.Time, dayRange int) ([]Asset, error) {
+	loc := now.Location()
+	thisYear, month, day := now.Year(), int(now.Month()), now.Day()
+	want := dayPairs(month, day, dayRange)
+
+	var conds []string
+	args := []any{owner}
+	for _, k := range sortedPairs(dayPairs(month, day, dayRange+1)) {
 		conds = append(conds, `(CAST(strftime('%m', taken_at, 'unixepoch') AS INT) = ? AND CAST(strftime('%d', taken_at, 'unixepoch') AS INT) = ?)`)
 		args = append(args, k[0], k[1])
 	}
-	args = append(args, thisYear)
+	args = append(args, thisYear+1)
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+assetCols+` FROM assets
 		 WHERE owner = ? AND deleted_at IS NULL
@@ -746,29 +777,50 @@ func (s *Store) OnThisDay(ctx context.Context, owner string, month, day, thisYea
 		if err != nil {
 			return nil, err
 		}
+		t := time.Unix(a.TakenAt, 0).In(loc)
+		if t.Year() >= thisYear || !want[[2]int{int(t.Month()), t.Day()}] {
+			continue
+		}
 		out = append(out, a)
 	}
 	return out, rows.Err()
 }
 
-// OnThisMonth: photos of the current month in previous years (highlights
-// fallback).
-func (s *Store) OnThisMonth(ctx context.Context, owner string, month, thisYear, limit int) ([]Asset, error) {
+// OnThisMonth: photos of now's month in previous years (highlights fallback).
+// Like OnThisDay, the query is a widened prefilter and the month is decided in
+// Go with now's Location; the limit is therefore applied after filtering.
+func (s *Store) OnThisMonth(ctx context.Context, owner string, now time.Time, limit int) ([]Asset, error) {
+	loc := now.Location()
+	thisYear, month := now.Year(), int(now.Month())
+	prev, next := month-1, month+1
+	if prev == 0 {
+		prev = 12
+	}
+	if next == 13 {
+		next = 1
+	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+assetCols+` FROM assets
 		 WHERE owner = ? AND deleted_at IS NULL
-		   AND CAST(strftime('%m', taken_at, 'unixepoch') AS INT) = ?
+		   AND CAST(strftime('%m', taken_at, 'unixepoch') AS INT) IN (?, ?, ?)
 		   AND CAST(strftime('%Y', taken_at, 'unixepoch') AS INT) < ?
-		 ORDER BY taken_at DESC LIMIT ?`, owner, month, thisYear, limit)
+		 ORDER BY taken_at DESC`, owner, prev, month, next, thisYear+1)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	out := []Asset{}
 	for rows.Next() {
+		if len(out) >= limit {
+			break
+		}
 		a, err := scanAsset(rows)
 		if err != nil {
 			return nil, err
+		}
+		t := time.Unix(a.TakenAt, 0).In(loc)
+		if t.Year() >= thisYear || int(t.Month()) != month {
+			continue
 		}
 		out = append(out, a)
 	}
