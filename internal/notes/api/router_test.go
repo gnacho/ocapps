@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -437,10 +438,11 @@ func TestRouterAttachmentUnavailableWithoutStore(t *testing.T) {
 	}
 }
 
-func TestRouterDeletesAttachmentsWithTheNote(t *testing.T) {
+func TestRouterTrashKeepsAttachmentsUntilPurged(t *testing.T) {
 	_, h := newRouterServer(t)
 	created := createNote(t, h, "T", "c")
 	attPath := fmt.Sprintf("%sattachment/%d", Base14, created.ID)
+	notePath := fmt.Sprintf("%snotes/%d", Base, created.ID)
 
 	body, contentType := multipartBody(t, "file", "a.txt", []byte("x"))
 	req := httptest.NewRequest(http.MethodPost, attPath, body)
@@ -451,14 +453,107 @@ func TestRouterDeletesAttachmentsWithTheNote(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("upload status = %d, want 200", w.Code)
 	}
+	var uploaded struct {
+		Filename string `json:"filename"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &uploaded); err != nil || uploaded.Filename == "" {
+		t.Fatalf("decode upload: %v (%s)", err, w.Body.String())
+	}
+	attPath += "?path=" + url.QueryEscape(uploaded.Filename)
 
-	// The note goes away with its attachments (the store is told to clean
-	// them, the endpoint still answers 200).
-	if w := do(t, h, http.MethodDelete, fmt.Sprintf("%snotes/%d", Base, created.ID), nil); w.Code != http.StatusOK {
+	// Trashing the note takes it out of the API, and its attachment stops being
+	// served, but the blob survives because the note can still be restored.
+	if w := do(t, h, http.MethodDelete, notePath, nil); w.Code != http.StatusOK {
 		t.Fatalf("delete note status = %d, want 200", w.Code)
 	}
+	if w := do(t, h, http.MethodGet, notePath, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("trashed note status = %d, want 404", w.Code)
+	}
 	if w := do(t, h, http.MethodGet, attPath, nil); w.Code != http.StatusNotFound {
-		t.Fatalf("attachment of a deleted note status = %d, want 404", w.Code)
+		t.Fatalf("attachment of a trashed note status = %d, want 404", w.Code)
+	}
+
+	// Restore brings the note and its attachment back.
+	if w := do(t, h, http.MethodPost, notePath+"/restore", nil); w.Code != http.StatusOK {
+		t.Fatalf("restore status = %d, want 200 (%s)", w.Code, w.Body.String())
+	}
+	if w := do(t, h, http.MethodGet, notePath, nil); w.Code != http.StatusOK {
+		t.Fatalf("restored note status = %d, want 200", w.Code)
+	}
+	if w := do(t, h, http.MethodGet, attPath, nil); w.Code != http.StatusOK {
+		t.Fatalf("attachment after restore status = %d, want 200", w.Code)
+	}
+
+	// Purging deletes the note for good, attachments included.
+	if w := do(t, h, http.MethodDelete, notePath, nil); w.Code != http.StatusOK {
+		t.Fatalf("second delete status = %d, want 200", w.Code)
+	}
+	if w := do(t, h, http.MethodDelete, fmt.Sprintf("%snotes/trash/%d", Base, created.ID), nil); w.Code != http.StatusOK {
+		t.Fatalf("purge status = %d, want 200", w.Code)
+	}
+	if w := do(t, h, http.MethodGet, attPath, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("attachment of a purged note status = %d, want 404", w.Code)
+	}
+}
+
+func TestRouterTrashEndpoints(t *testing.T) {
+	_, h := newRouterServer(t)
+	a := createNote(t, h, "A", "one")
+	b := createNote(t, h, "B", "two")
+
+	for _, n := range []store.Note{a, b} {
+		if w := do(t, h, http.MethodDelete, fmt.Sprintf("%snotes/%d", Base, n.ID), nil); w.Code != http.StatusOK {
+			t.Fatalf("delete note %d status = %d, want 200", n.ID, w.Code)
+		}
+	}
+	if w := do(t, h, http.MethodGet, Base+"notes", nil); w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"A"`) {
+		t.Fatalf("list still shows the trashed notes: %d %s", w.Code, w.Body.String())
+	}
+
+	w := do(t, h, http.MethodGet, Base+"notes/trash", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("trash status = %d, want 200 (%s)", w.Code, w.Body.String())
+	}
+	var trash []map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &trash); err != nil {
+		t.Fatalf("decode trash: %v", err)
+	}
+	if len(trash) != 2 {
+		t.Fatalf("trash has %d notes, want 2 (%s)", len(trash), w.Body.String())
+	}
+	for _, n := range trash {
+		if at, _ := n["deletedAt"].(float64); at <= 0 {
+			t.Fatalf("trashed note without deletedAt: %v", n)
+		}
+	}
+
+	// Restoring a note that is not in the trash is a 404.
+	if w := do(t, h, http.MethodPost, fmt.Sprintf("%snotes/%d/restore", Base, a.ID), nil); w.Code != http.StatusOK {
+		t.Fatalf("restore status = %d, want 200", w.Code)
+	}
+	if w := do(t, h, http.MethodPost, fmt.Sprintf("%snotes/%d/restore", Base, a.ID), nil); w.Code != http.StatusNotFound {
+		t.Fatalf("second restore status = %d, want 404", w.Code)
+	}
+	// Purging a live note is refused.
+	if w := do(t, h, http.MethodDelete, fmt.Sprintf("%snotes/trash/%d", Base, a.ID), nil); w.Code != http.StatusNotFound {
+		t.Fatalf("purge of a live note status = %d, want 404", w.Code)
+	}
+
+	// Emptying the trash leaves it empty.
+	if w := do(t, h, http.MethodDelete, Base+"notes/trash", nil); w.Code != http.StatusOK {
+		t.Fatalf("empty trash status = %d, want 200", w.Code)
+	}
+	w = do(t, h, http.MethodGet, Base+"notes/trash", nil)
+	var rest []map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &rest); err != nil {
+		t.Fatalf("decode empty trash: %v", err)
+	}
+	if len(rest) != 0 {
+		t.Fatalf("trash after emptying = %d notes, want 0", len(rest))
+	}
+
+	if w := do(t, h, http.MethodPost, Base+"notes/trash", nil); w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST trash status = %d, want 405", w.Code)
 	}
 }
 

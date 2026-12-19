@@ -254,3 +254,125 @@ func TestStripComments(t *testing.T) {
 		})
 	}
 }
+
+func TestTrashLifecycle(t *testing.T) {
+	s := openTestStore(t)
+	n := newNote(t, s, "user-a", "Trash me", "Body", "work")
+
+	if err := s.DeleteNote("user-a", n.ID); err != nil {
+		t.Fatalf("DeleteNote: %v", err)
+	}
+
+	// Out of the list, the search and the single-note read.
+	if live, err := s.ListNotes("user-a", "", nil, 0, 0); err != nil || len(live) != 0 {
+		t.Fatalf("live notes = %d (%v), want none", len(live), err)
+	}
+	if hits, err := s.SearchNotes("user-a", "Trash", 10); err != nil || len(hits) != 0 {
+		t.Fatalf("search hits = %d (%v), want none", len(hits), err)
+	}
+	if _, err := s.GetNote("user-a", n.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("GetNote of a trashed note = %v, want ErrNoRows", err)
+	}
+
+	// In the trash, with its deletion stamp.
+	trash, err := s.ListTrash("user-a")
+	if err != nil {
+		t.Fatalf("ListTrash: %v", err)
+	}
+	if len(trash) != 1 || trash[0].ID != n.ID || trash[0].DeletedAt == 0 {
+		t.Fatalf("trash = %+v, want the deleted note with a stamp", trash)
+	}
+	if other, err := s.ListTrash("user-b"); err != nil || len(other) != 0 {
+		t.Fatalf("foreign trash = %d (%v), want none", len(other), err)
+	}
+
+	// Only the owner restores it, and the note keeps its etag so clients see
+	// the same note again.
+	if err := s.RestoreNote("user-b", n.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("foreign restore = %v, want ErrNoRows", err)
+	}
+	if err := s.RestoreNote("user-a", n.ID); err != nil {
+		t.Fatalf("RestoreNote: %v", err)
+	}
+	got, err := s.GetNote("user-a", n.ID)
+	if err != nil {
+		t.Fatalf("GetNote after restore: %v", err)
+	}
+	if got.Etag != n.Etag || got.DeletedAt != 0 {
+		t.Fatalf("restored note = %+v, want the original etag and no stamp", got)
+	}
+
+	// A live note cannot be purged: purge only removes what is in the trash.
+	if err := s.PurgeNote("user-a", n.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("purge of a live note = %v, want ErrNoRows", err)
+	}
+
+	// Trash it again and purge for good.
+	if err := s.DeleteNote("user-a", n.ID); err != nil {
+		t.Fatalf("second DeleteNote: %v", err)
+	}
+	if err := s.PurgeNote("user-b", n.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("foreign purge = %v, want ErrNoRows", err)
+	}
+	if err := s.PurgeNote("user-a", n.ID); err != nil {
+		t.Fatalf("PurgeNote: %v", err)
+	}
+	if _, err := s.GetNote("user-a", n.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("GetNote after purge = %v, want ErrNoRows", err)
+	}
+	if trash, err := s.ListTrash("user-a"); err != nil || len(trash) != 0 {
+		t.Fatalf("trash after purge = %d (%v), want none", len(trash), err)
+	}
+}
+
+func TestTrashPurgeByTrashAndExpiry(t *testing.T) {
+	s := openTestStore(t)
+	keep := newNote(t, s, "user-a", "Keep", "Body", "")
+	drop := newNote(t, s, "user-a", "Drop", "Body", "")
+	old := newNote(t, s, "user-a", "Old", "Body", "")
+
+	for _, id := range []int64{keep.ID, drop.ID, old.ID} {
+		if err := s.DeleteNote("user-a", id); err != nil {
+			t.Fatalf("DeleteNote(%d): %v", id, err)
+		}
+	}
+
+	// Emptying the trash touches only that user.
+	ids, err := s.PurgeTrash("user-b")
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("foreign PurgeTrash = %v (%v), want none", ids, err)
+	}
+	ids, err = s.PurgeTrash("user-a")
+	if err != nil {
+		t.Fatalf("PurgeTrash: %v", err)
+	}
+	if len(ids) != 3 {
+		t.Fatalf("PurgeTrash ids = %v, want the three notes", ids)
+	}
+	if live, err := s.ListNotes("user-a", "", nil, 0, 0); err != nil || len(live) != 0 {
+		t.Fatalf("live notes = %d (%v), want none", len(live), err)
+	}
+
+	// Expiry purges only the notes deleted before the cutoff.
+	expired := newNote(t, s, "user-a", "Expired", "Body", "")
+	fresh := newNote(t, s, "user-a", "Fresh", "Body", "")
+	for _, id := range []int64{expired.ID, fresh.ID} {
+		if err := s.DeleteNote("user-a", id); err != nil {
+			t.Fatalf("DeleteNote(%d): %v", id, err)
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE notes SET deleted_at=? WHERE id=?`, 100, expired.ID); err != nil {
+		t.Fatalf("age the trashed note: %v", err)
+	}
+	ids, err = s.PurgeExpired(1000)
+	if err != nil {
+		t.Fatalf("PurgeExpired: %v", err)
+	}
+	if len(ids) != 1 || ids[0] != expired.ID {
+		t.Fatalf("PurgeExpired ids = %v, want only the expired note", ids)
+	}
+	trash, err := s.ListTrash("user-a")
+	if err != nil || len(trash) != 1 || trash[0].ID != fresh.ID {
+		t.Fatalf("trash = %+v (%v), want only the fresh note", trash, err)
+	}
+}
