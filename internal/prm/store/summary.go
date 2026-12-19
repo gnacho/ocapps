@@ -20,6 +20,8 @@ type ContactSummary struct {
 	GiftIdeas      int    `json:"gift_ideas"`
 	OpenDebts      int    `json:"open_debts"`
 	Pets           int    `json:"pets"`
+	LifeEvents     int    `json:"life_events"`
+	Mentions       int    `json:"mentions"`
 }
 
 // BookSummary answers for a whole address book (a vault) in one round trip.
@@ -142,6 +144,22 @@ func (s *Store) Summary(b BookScope) (BookSummary, error) {
 	if err := s.countInto(b, `SELECT contact, COUNT(*) FROM pets
 	        WHERE user = ? AND book = ? GROUP BY contact`,
 		func(c *ContactSummary, n int) { c.Pets = n }, entry); err != nil {
+		return BookSummary{}, err
+	}
+
+	// Life events.
+	if err := s.countInto(b, `SELECT contact, COUNT(*) FROM life_events
+	        WHERE user = ? AND book = ? GROUP BY contact`,
+		func(c *ContactSummary, n int) { c.LifeEvents = n }, entry); err != nil {
+		return BookSummary{}, err
+	}
+
+	// Journal mentions. A contact is counted once per entry that names it,
+	// joined through the entry that carries the (user, book) scope.
+	if err := s.countInto(b, `SELECT jm.contact, COUNT(*) FROM journal_mentions jm
+	        JOIN journal_entries je ON je.id = jm.entry_id
+	        WHERE je.user = ? AND je.book = ? GROUP BY jm.contact`,
+		func(c *ContactSummary, n int) { c.Mentions = n }, entry); err != nil {
 		return BookSummary{}, err
 	}
 

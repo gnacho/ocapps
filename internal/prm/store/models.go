@@ -303,6 +303,43 @@ func validateCivilDate(year *int, month, day int) error {
 	return nil
 }
 
+// validatePartialDate rejects a partial civil date whose year, month or day is
+// out of range, or whose day does not exist in its month. A life event's year
+// is always known, so unlike validateCivilDate there is no leap year stand-in:
+// the real year decides whether 29 February is legal.
+//
+// It is the sibling that the partial date needs: validateCivilDate demands a
+// month and a day, while a life event known only as "2019" is a legitimate
+// point in history. Both refuse the dates SQLite would otherwise normalise
+// silently, which is why the check lives in Go rather than in a CHECK
+// constraint.
+func validatePartialDate(year int, month, day *int) error {
+	if year < 1 || year > 9999 {
+		return fmt.Errorf("%w: year %d out of range", ErrInvalid, year)
+	}
+	if month == nil {
+		if day != nil {
+			return fmt.Errorf("%w: a day needs a month", ErrInvalid)
+		}
+		return nil
+	}
+	m := *month
+	if m < 1 || m > 12 {
+		return fmt.Errorf("%w: month %d out of range", ErrInvalid, m)
+	}
+	if day == nil {
+		return nil
+	}
+	d := *day
+	if d < 1 || d > 31 {
+		return fmt.Errorf("%w: day %d out of range", ErrInvalid, d)
+	}
+	if d > daysInMonth(year, time.Month(m)) {
+		return fmt.Errorf("%w: %04d-%02d has no day %d", ErrInvalid, year, m, d)
+	}
+	return nil
+}
+
 // daysInMonth returns the length of a month, leap years included.
 func daysInMonth(year int, month time.Month) int {
 	return time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day()

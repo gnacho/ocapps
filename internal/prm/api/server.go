@@ -107,6 +107,21 @@ func (s *Server) Router() http.Handler {
 		update: func(user string, id int64, r *http.Request) (any, error) { return s.updatePet(user, id, r) },
 		remove: s.store.DeletePet,
 	})
+	s.collection(mux, "life-events", collectionHandlers{
+		list:   func(sc store.Scope) (any, error) { return s.store.ListLifeEvents(sc) },
+		create: func(sc store.Scope, r *http.Request) (any, error) { return s.createLifeEvent(sc, r) },
+		update: func(user string, id int64, r *http.Request) (any, error) { return s.updateLifeEvent(user, id, r) },
+		remove: s.store.DeleteLifeEvent,
+	})
+
+	// The journal is scoped to a whole address book rather than to a contact,
+	// so it is registered through its own helper.
+	s.bookCollection(mux, "journal", bookCollectionHandlers{
+		list:   func(b store.BookScope) (any, error) { return s.store.ListJournalEntries(b) },
+		create: func(b store.BookScope, r *http.Request) (any, error) { return s.createJournalEntry(b, r) },
+		update: func(user string, id int64, r *http.Request) (any, error) { return s.updateJournalEntry(user, id, r) },
+		remove: s.store.DeleteJournalEntry,
+	})
 
 	mux.HandleFunc("POST "+b+"reminders/{id}/dismiss", s.handleDismissReminder)
 	mux.HandleFunc("GET "+b+"reminders/upcoming", s.handleUpcoming)
@@ -115,6 +130,7 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("GET "+b+"relationship-types", s.handleRelationshipTypes)
 	mux.HandleFunc("GET "+b+"debts/balances", s.handleDebtBalances)
 	mux.HandleFunc("GET "+b+"pet-species", s.handlePetSpecies)
+	mux.HandleFunc("GET "+b+"life-event-kinds", s.handleLifeEventKinds)
 	mux.HandleFunc("GET "+b+"timeline", s.handleTimeline)
 	mux.HandleFunc("GET "+b+"summary", s.handleSummary)
 	mux.HandleFunc("GET "+b+"contacts", s.handleContacts)
@@ -154,6 +170,66 @@ func (s *Server) collection(mux *http.ServeMux, name string, h collectionHandler
 			return
 		}
 		out, err := h.create(sc, r)
+		s.respond(w, r, http.StatusCreated, out, err)
+	})
+
+	mux.HandleFunc("PUT "+path+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+		user, id, err := s.itemRef(r)
+		if err != nil {
+			httpx.ErrorStatus(w, r, err)
+			return
+		}
+		out, err := h.update(user, id, r)
+		s.respond(w, r, http.StatusOK, out, err)
+	})
+
+	mux.HandleFunc("DELETE "+path+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+		user, id, err := s.itemRef(r)
+		if err != nil {
+			httpx.ErrorStatus(w, r, err)
+			return
+		}
+		if err := h.remove(user, id); err != nil {
+			httpx.ErrorStatus(w, r, translate(err))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+}
+
+// bookCollectionHandlers is the per entity wiring of the CRUD routes for a
+// collection scoped to a whole address book rather than to a single contact.
+type bookCollectionHandlers struct {
+	list   func(store.BookScope) (any, error)
+	create func(store.BookScope, *http.Request) (any, error)
+	update func(user string, id int64, r *http.Request) (any, error)
+	remove func(user string, id int64) error
+}
+
+// bookCollection registers GET/POST on the collection and PUT/DELETE on one
+// item, scoped by address book. The journal is the collection that needs it:
+// an entry belongs to a vault, not to one contact, so the `contact` query
+// parameter that every other collection takes would be meaningless here.
+func (s *Server) bookCollection(mux *http.ServeMux, name string, h bookCollectionHandlers) {
+	path := s.base + name
+
+	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+		b, err := s.bookScope(r)
+		if err != nil {
+			httpx.ErrorStatus(w, r, err)
+			return
+		}
+		out, err := h.list(b)
+		s.respond(w, r, http.StatusOK, out, err)
+	})
+
+	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+		b, err := s.bookScope(r)
+		if err != nil {
+			httpx.ErrorStatus(w, r, err)
+			return
+		}
+		out, err := h.create(b, r)
 		s.respond(w, r, http.StatusCreated, out, err)
 	})
 

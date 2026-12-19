@@ -21,6 +21,8 @@ type Orphan struct {
 	Gifts         int    `json:"gifts"`
 	Debts         int    `json:"debts"`
 	Pets          int    `json:"pets"`
+	LifeEvents    int    `json:"life_events"`
+	Mentions      int    `json:"mentions"`
 }
 
 // prmTables are the tables scoped by (user, book, contact). Purging a contact
@@ -31,7 +33,7 @@ type Orphan struct {
 // would silently match only one of its two ends.
 var prmTables = []string{
 	"notes", "important_dates", "reminders", "activities", "tasks",
-	"gifts", "debts", "pets",
+	"gifts", "debts", "pets", "life_events",
 }
 
 // Contacts lists every contact UID with some PRM state in an address book.
@@ -51,6 +53,12 @@ func (s *Store) Contacts(b BookScope) ([]string, error) {
 		`SELECT contact FROM relationships WHERE user = ? AND book = ?`,
 		`SELECT other_contact FROM relationships WHERE user = ? AND book = ? AND other_contact IS NOT NULL`)
 	args = append(args, b.User, b.Book, b.User, b.Book)
+	// A journal mention counts too: a contact that only ever appears as
+	// somebody named in a journal entry still has state, joined through the
+	// entry that carries the (user, book) scope.
+	union = append(union,
+		`SELECT jm.contact FROM journal_mentions jm JOIN journal_entries je ON je.id = jm.entry_id WHERE je.user = ? AND je.book = ?`)
+	args = append(args, b.User, b.Book)
 
 	rows, err := s.db.Query(strings.Join(union, " UNION ")+` ORDER BY contact`, args...)
 	if err != nil {
@@ -122,6 +130,7 @@ func (s *Store) countsOf(b BookScope, contact string) (Orphan, error) {
 		"gifts":           &o.Gifts,
 		"debts":           &o.Debts,
 		"pets":            &o.Pets,
+		"life_events":     &o.LifeEvents,
 	}
 	for _, t := range prmTables {
 		dst, ok := into[t]
@@ -140,6 +149,15 @@ func (s *Store) countsOf(b BookScope, contact string) (Orphan, error) {
 		  WHERE user = ? AND book = ? AND (contact = ? OR other_contact = ?)`,
 		b.User, b.Book, contact, contact).Scan(&o.Relationships); err != nil {
 		return o, fmt.Errorf("prm: count relationships: %w", err)
+	}
+	// A journal mention counts for the contact it names, joined through the
+	// entry that carries the scope.
+	if err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM journal_mentions jm
+		  JOIN journal_entries je ON je.id = jm.entry_id
+		  WHERE je.user = ? AND je.book = ? AND jm.contact = ?`,
+		b.User, b.Book, contact).Scan(&o.Mentions); err != nil {
+		return o, fmt.Errorf("prm: count journal mentions: %w", err)
 	}
 	return o, nil
 }
@@ -188,6 +206,23 @@ func (s *Store) PurgeContacts(b BookScope, contacts []string) (int64, error) {
 		n, err := res.RowsAffected()
 		if err != nil {
 			return 0, fmt.Errorf("prm: purge relationships: %w", err)
+		}
+		total += n
+	}
+	// A journal mention dies with the contact it names. The entry stays: it is
+	// scoped to the book and not to any one person, but the pointer to a vCard
+	// that no longer exists has to go.
+	for _, uid := range contacts {
+		res, err := tx.Exec(
+			`DELETE FROM journal_mentions
+			  WHERE contact = ? AND entry_id IN (SELECT id FROM journal_entries WHERE user = ? AND book = ?)`,
+			uid, b.User, b.Book)
+		if err != nil {
+			return 0, fmt.Errorf("prm: purge journal mentions: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, fmt.Errorf("prm: purge journal mentions: %w", err)
 		}
 		total += n
 	}
@@ -260,6 +295,34 @@ func (s *Store) MoveContact(user string, from Scope, to Scope) (int64, error) {
 		n, err := res.RowsAffected()
 		if err != nil {
 			return 0, fmt.Errorf("prm: move contact in relationships: %w", err)
+		}
+		total += n
+	}
+
+	// Journal mentions, which name the contact in a single column. A mention
+	// travels only within its entry's book: the entry is scoped to a book, and
+	// repointing a mention across books would leave an entry in one vault
+	// pointing at a contact in another. Across books the row stays behind and
+	// shows up in the origin book's orphan scan, like a relationship pair.
+	//
+	// OR REPLACE because the key is (entry_id, contact): an entry that named
+	// both the contact being moved and the one it is being merged into would be
+	// asked to hold the same mention twice, and a plain UPDATE fails the whole
+	// move with a UNIQUE violation (measured, it is not hypothetical). Two
+	// mentions that turn out to be the same person collapse into one, which is
+	// what the entry means now. REPLACE is safe here precisely because the row
+	// is nothing but its key: there is no column left to lose.
+	if from.Book == to.Book {
+		res, err := tx.Exec(
+			`UPDATE OR REPLACE journal_mentions SET contact = ?
+			  WHERE contact = ? AND entry_id IN (SELECT id FROM journal_entries WHERE user = ? AND book = ?)`,
+			to.Contact, from.Contact, user, from.Book)
+		if err != nil {
+			return 0, fmt.Errorf("prm: move contact in journal_mentions: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, fmt.Errorf("prm: move contact in journal_mentions: %w", err)
 		}
 		total += n
 	}

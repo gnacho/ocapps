@@ -9,6 +9,8 @@ const (
 	TimelineNote          = "note"
 	TimelineActivity      = "activity"
 	TimelineTaskCompleted = "task_completed"
+	TimelineLifeEvent     = "life_event"
+	TimelineJournal       = "journal"
 )
 
 // TimelineEntry is one event in the merged history of a contact. It is a
@@ -41,10 +43,17 @@ type TimelinePage struct {
 }
 
 // timelineQuery merges the sources that represent something that happened:
-// notes as they were written, activities as they were logged and tasks as
-// they were completed. Important dates are deliberately absent: they are a
+// notes as they were written, activities as they were logged, tasks as they
+// were completed, life events as they occurred and journal entries that
+// mention the contact. Important dates are deliberately absent: they are a
 // recurring property of the contact, not a point in its history, and they have
 // their own panel.
+//
+// A life event's partial date produces its instant from the stored parts,
+// defaulting a missing month or day to the first of January / the first of the
+// month: an event known only as "2019" sorts at the start of that year, and
+// the client still renders "2019" from the columns. The instant is only a sort
+// key, so the missing precision is never invented as a date.
 const timelineQuery = `
 	SELECT 'note' AS kind, id, created_at AS at, title, body, emotion AS meta
 	  FROM notes
@@ -57,11 +66,24 @@ const timelineQuery = `
 	SELECT 'task_completed' AS kind, id, completed_at AS at, title, description AS body, '' AS meta
 	  FROM tasks
 	 WHERE user = ? AND book = ? AND contact = ? AND completed_at IS NOT NULL
+	UNION ALL
+	SELECT 'life_event' AS kind, id,
+	       CAST(strftime('%s', printf('%04d-%02d-%02d', year, COALESCE(month, 1), COALESCE(day, 1))) AS INTEGER) AS at,
+	       title, description AS body, kind AS meta
+	  FROM life_events
+	 WHERE user = ? AND book = ? AND contact = ?
+	UNION ALL
+	SELECT 'journal' AS kind, je.id,
+	       CAST(strftime('%s', printf('%04d-%02d-%02d', je.year, je.month, je.day)) AS INTEGER) AS at,
+	       je.title, je.body, '' AS meta
+	  FROM journal_entries je
+	  JOIN journal_mentions jm ON jm.entry_id = je.id
+	 WHERE je.user = ? AND je.book = ? AND jm.contact = ?
 `
 
 // Timeline returns one page of the merged history of a contact, newest first.
 // A limit of 0 falls back to 50, and anything above 200 is capped: the page is
-// assembled from three sources, so an unbounded limit would read the whole
+// assembled from five sources, so an unbounded limit would read the whole
 // history of the contact into memory.
 func (s *Store) Timeline(sc Scope, cursor *TimelineCursor, limit int) (TimelinePage, error) {
 	if err := sc.Validate(); err != nil {
@@ -75,9 +97,11 @@ func (s *Store) Timeline(sc Scope, cursor *TimelineCursor, limit int) (TimelineP
 	}
 
 	args := []any{
-		sc.User, sc.Book, sc.Contact,
-		sc.User, sc.Book, sc.Contact,
-		sc.User, sc.Book, sc.Contact,
+		sc.User, sc.Book, sc.Contact, // notes
+		sc.User, sc.Book, sc.Contact, // activities
+		sc.User, sc.Book, sc.Contact, // tasks
+		sc.User, sc.Book, sc.Contact, // life events
+		sc.User, sc.Book, sc.Contact, // journal mentions
 	}
 	query := `SELECT kind, id, at, title, body, meta FROM (` + timelineQuery + `)`
 	if cursor != nil {

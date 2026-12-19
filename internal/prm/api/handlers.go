@@ -392,6 +392,52 @@ func (s *Server) handlePetSpecies(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, store.PetSpeciesCatalogue())
 }
 
+// --- Life events ------------------------------------------------------------
+
+func (s *Server) createLifeEvent(sc store.Scope, r *http.Request) (any, error) {
+	var in store.LifeEventInput
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	return s.store.CreateLifeEvent(sc, in)
+}
+
+func (s *Server) updateLifeEvent(user string, id int64, r *http.Request) (any, error) {
+	var in store.LifeEventInput
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	return s.store.UpdateLifeEvent(user, id, in)
+}
+
+// handleLifeEventKinds returns the life event catalogue.
+//
+// Served for the same reason as the relationship types and the pet species: the
+// client turns a slug into a translated label, and a slug it has no wording for
+// is shown as itself. The answer depends only on the build, so it needs no
+// scope.
+func (s *Server) handleLifeEventKinds(w http.ResponseWriter, r *http.Request) {
+	httpx.WriteJSON(w, http.StatusOK, store.LifeEventKindCatalogue())
+}
+
+// --- Journal ----------------------------------------------------------------
+
+func (s *Server) createJournalEntry(b store.BookScope, r *http.Request) (any, error) {
+	var in store.JournalEntryInput
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	return s.store.CreateJournalEntry(b, in)
+}
+
+func (s *Server) updateJournalEntry(user string, id int64, r *http.Request) (any, error) {
+	var in store.JournalEntryInput
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	return s.store.UpdateJournalEntry(user, id, in)
+}
+
 // intQuery parses an integer query parameter, falling back to def when it is
 // absent or malformed. A bad limit degrades into the default instead of a 400:
 // it is a hint, not part of the contract.

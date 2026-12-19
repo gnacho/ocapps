@@ -150,7 +150,9 @@ for everything a vCard cannot hold: notes about a person, important dates,
 reminders, the encounters you log ("called her on Tuesday"), the tasks you owe
 them, how they are related to each other, and the things that belong to the
 relationship rather than to the person: gift ideas, money owed in either
-direction and their pets.
+direction and their pets. It also keeps a history: the life events that mark a
+contact ("moved to Madrid in 2019") and a journal whose entries name the
+contacts they are about.
 
 The module **owns no contact**. Identity stays in CardDAV and each row points at
 a contact by address book path plus vCard UID, which has two consequences worth
@@ -172,15 +174,17 @@ notes.
 
 | Route | What it does |
 |---|---|
-| `notes`, `dates`, `reminders`, `activities`, `tasks`, `relationships`, `gifts`, `debts`, `pets` | CRUD of each collection for one contact |
+| `notes`, `dates`, `reminders`, `activities`, `tasks`, `relationships`, `gifts`, `debts`, `pets`, `life-events` | CRUD of each collection for one contact |
+| `journal` | CRUD of the journal, scoped to `book` only (no `contact`) |
 | `GET relationship-types` | The relationship catalogue: every slug with the slug it inverts to and its group |
 | `GET relationships/graph?book=&contact=&depth=` | The family neighbourhood as nodes and edges (default depth 2, capped at 4) |
 | `GET debts/balances?book=&contact=` | Outstanding totals, **one entry per currency**, each with both directions and their difference |
 | `GET pet-species` | The pet species catalogue, `other` last |
+| `GET life-event-kinds` | The life event kind catalogue, `other` last |
 | `POST reminders/{id}/dismiss` | Acknowledges a reminder and advances it to its next occurrence |
 | `GET reminders/upcoming?book=` | What is due in a window (default: the next 30 days) |
 | `GET tasks/open?book=` | Open tasks across the address book |
-| `GET timeline?book=&contact=` | Notes, activities and completed tasks merged, newest first, keyset paginated |
+| `GET timeline?book=&contact=` | Notes, activities, completed tasks, life events and journal mentions merged, newest first, keyset paginated |
 | `GET summary?book=` | Per contact: last activity, next reminder and counts, for the list view |
 | `GET contacts?book=`, `POST orphans/scan`, `POST orphans/purge`, `POST contacts/move` | Maintenance against what CardDAV actually holds |
 
@@ -210,6 +214,19 @@ Gifts, debts and pets hang off a single contact. Three rules are worth knowing:
   text, which is what keeps the catalogue short: an axolotl is `other` plus its
   name. Birth and death are **civil dates** with an optional year, held as
   parts, so no timezone can move a birthday by a day.
+
+Life events and the journal are the history the other collections do not hold:
+
+- A **life event** is a point in a contact's history ("moved to Madrid in
+  2019") with a **partial date**: the year is required, the month and day are
+  optional, and a day only exists alongside a month. The parts are validated in
+  Go, because SQLite normalises impossible dates silently (2019-02-30 becomes 2
+  March). An event known only by year sorts at the start of that year in the
+  timeline, but the client still renders "2019" from the stored columns.
+- The **journal** is scoped to a whole address book, not to one contact. What
+  makes it a journal and not another note is its **mentions**: an entry names
+  the contacts it is about, and each of them sees the entry on their timeline,
+  so "lunch with Ana and Luis" is written once and shows up in two histories.
 
 Addresses and possessions are deliberately **not** here. An address is the
 vCard's `ADR`, already synced by every CardDAV client, and giving it a second
