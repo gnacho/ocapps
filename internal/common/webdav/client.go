@@ -28,6 +28,13 @@ import (
 // errors.Is to abort without touching the index (H8).
 var ErrUnauthorized = errors.New("webdav: credential rejected (401/403)")
 
+// ErrNotFound is a 404 from the server: the resource is absent, as opposed to
+// unreachable. Callers have to tell those apart - a folder that does not exist
+// is something to report to the user, a server that did not answer is
+// something to retry - and until this existed the only way to know which one
+// had happened was reading the text of the error in the journal (issue #37).
+var ErrNotFound = errors.New("resource not found")
+
 // sharedHTTP is the *http.Client of every Client: in multi-tenant mode one
 // Client is created per user session and sharing the transport avoids leaking
 // connection pools (H8).
@@ -301,7 +308,7 @@ func (c *Client) Propfind(ctx context.Context, href string, depth int) ([]Entry,
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("resource not found: %s", href)
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, href)
 	}
 	if resp.StatusCode >= 300 {
 		return nil, statusErr("propfind", href, resp.Status, resp.StatusCode)

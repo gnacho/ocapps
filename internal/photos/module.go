@@ -137,9 +137,14 @@ func New(cfg *config.Config, log *slog.Logger, gv *auth.GraphValidator) (*Module
 	// the server notifies a change of the owner.
 	hub := live.NewHub()
 	srv := api.New(st, thumbs, geocoder, validator, reg,
-		api.Config{Token: pcfg.Token, Secret: secret}, log)
+		api.Config{Token: pcfg.Token, Secret: secret, DefaultScanRoot: pcfg.ScanRoot}, log)
 	srv.SetExifWorker(exifW)
 	srv.SetHub(hub)
+	// Without this the API would accept a scan root that no space contains,
+	// which is not a theoretical complaint: it leaves the gallery silently
+	// empty and the only trace is "space skipped: root folder not reachable"
+	// in the journal of the server (issue #37).
+	srv.SetRootChecker(reg.FolderExistsInAnySpace)
 	sched.setHub(hub)
 
 	return &Module{
