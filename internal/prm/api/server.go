@@ -122,6 +122,10 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("PUT "+b+"journal/{id}", s.handleUpdateJournalEntry)
 	mux.HandleFunc("DELETE "+b+"journal/{id}", s.handleDeleteJournalEntry)
 
+	// The change log an offline client syncs from. See changes.go.
+	mux.HandleFunc("GET "+b+"changes", s.handleChanges)
+	mux.HandleFunc("GET "+b+"changes/latest", s.handleLatestChange)
+
 	mux.HandleFunc("POST "+b+"reminders/{id}/dismiss", s.handleDismissReminder)
 	mux.HandleFunc("GET "+b+"reminders/upcoming", s.handleUpcoming)
 	mux.HandleFunc("GET "+b+"tasks/open", s.handleOpenTasks)
