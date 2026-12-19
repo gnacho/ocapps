@@ -93,6 +93,27 @@ photo lives and filter by it.
 - `POST /ocphotos-api/api/admin/exif` drains the pending EXIF backlog of the
   owner; with `?all=1` it queues every image again first (the backfill after a
   change in what is extracted, for example the visible size of a rotated photo).
+- Two reverse lookups answer in SQL what the client used to resolve by walking
+  its whole library: `GET /ocphotos-api/api/places/assets?lat=&lon=` (the photos
+  of one place cluster, rounded to the same two decimals as `/api/places`, so
+  the card and the grid never disagree on the count) and
+  `GET /ocphotos-api/api/assets/{id}/albums` (the albums a photo belongs to).
+
+## Deleted notes (trash)
+
+Deleting a note does not remove it: the row is kept with a `deleted_at` stamp
+and its attachment files stay on disk until the note is restored or purged.
+This matters for an operator, because the space is not freed by the delete.
+
+- `GET /notes/trash` lists the trash, `POST /notes/{id}/restore` puts a note
+  back, `DELETE /notes/trash/{id}` purges one and `DELETE /notes/trash` empties
+  it.
+- Retention is 30 days, a constant in the server. The sweep runs both when a
+  note is trashed and when the trash is listed, so it applies to a user who
+  never opens the trash view.
+- A client without a trash view (the extension today, `gnacho/ocnotes#71`)
+  still deletes through the same endpoint: the note disappears from its lists
+  and waits out the retention window.
 
 ## Live updates (SSE)
 
