@@ -110,7 +110,40 @@ cleanup() {
     done
     CREDS_FILES=""
 }
-trap cleanup EXIT INT TERM HUP
+# on_signal: clean up and then actually die from the signal.
+#
+# A trap that only cleans up is not enough, and this was measured: with one,
+# the script kept running for at least 20 seconds after SIGINT, because a trap
+# handler that does not exit simply returns to where it was. `systemctl stop`
+# would then wait out TimeoutStopSec and finish the job with SIGKILL, which
+# runs no trap at all - so the credential file survives anyway and the stop
+# takes a minute and a half.
+#
+# Resetting the handler and re-sending the signal, rather than `exit 143`, is
+# what makes the process die *of* the signal: systemd then reports
+# Result=signal with SIGTERM, which is what SuccessExitStatus=SIGTERM in the
+# unit accepts, and the exit status is honest about how it ended.
+on_signal() {
+    local sig=$1
+    cleanup
+    trap - "$sig"
+    kill -"$sig" $$
+}
+# SIGINT is trapped for a human pressing Ctrl-C. Note that it cannot work when
+# the script is started with `&` from a non-interactive shell: such a child
+# inherits SIGINT and SIGQUIT *ignored*, and a signal inherited as ignored
+# cannot be trapped. Measured while testing this, which is why the test does
+# not claim otherwise:
+#
+#   SigIgn: 0000000000001006   # SIGINT(2), SIGQUIT(3), SIGPIPE(13)
+#   SigCgt: 0000000000010000   # only SIGCHLD - the INT trap never installed
+#
+# It does not affect the unit: systemd execs it directly and stops it with
+# SIGTERM, which is trapped and verified on the instance.
+trap cleanup EXIT
+trap 'on_signal INT' INT
+trap 'on_signal TERM' TERM
+trap 'on_signal HUP' HUP
 
 # credentials_file <user> <token>: write a curl config file holding the
 # credential and leave its path in CREDS_FILE. It does not print the path, so

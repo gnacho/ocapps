@@ -158,12 +158,27 @@ ok "cleanup survives a file that is already gone (warm_user removes its own)"
 
 # The trap is the part that actually matters, so assert it is installed rather
 # than trusting that the line is still there.
-for sig in EXIT INT TERM HUP; do
+case "$(trap -p EXIT)" in
+    *cleanup*) ok "cleanup is trapped on EXIT" ;;
+    *) bad "nothing is trapped on EXIT: a normal end would leak a token" ;;
+esac
+for sig in INT TERM HUP; do
     case "$(trap -p $sig)" in
-        *cleanup*) ok "cleanup is trapped on $sig" ;;
+        *on_signal*) ok "the signal handler is installed for $sig" ;;
         *) bad "nothing is trapped on $sig: an interrupted run would leak a token" ;;
     esac
 done
+
+# A handler that cleans up without exiting is not enough, and that is not a
+# theoretical worry: measured on the instance, the script kept running for at
+# least 20s after SIGINT, which means systemctl stop waits out TimeoutStopSec
+# and then SIGKILLs - and SIGKILL runs no trap, so the credential survives.
+( trap -p INT; trap -p TERM ) | grep -q on_signal || bad "signals are not routed through on_signal"
+if declare -f on_signal | grep -q 'kill -"\?\$sig'; then
+    ok "the handler re-sends the signal, so the process really dies of it"
+else
+    bad "the handler does not re-send the signal: a stop would hang until SIGKILL"
+fi
 
 # --- the asset listing ---------------------------------------------------------
 
