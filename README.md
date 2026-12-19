@@ -188,6 +188,7 @@ notes.
 | `GET timeline?book=&contact=` | Notes, activities, completed tasks, life events and journal mentions merged, newest first, keyset paginated |
 | `GET summary?book=` | Per contact: last activity, next reminder and counts, for the list view |
 | `GET contacts?book=`, `POST orphans/scan`, `POST orphans/purge`, `POST contacts/move` | Maintenance against what CardDAV actually holds |
+| `GET changes?book=&since=&limit=`, `GET changes/latest?book=` | The change log an offline client syncs from: everything that moved in one address book past a cursor |
 
 A relationship is stored **once** and read from whichever end asks for it: the
 row that says "A is B's parent" answers B with `parent` and A with `child`, in
@@ -239,6 +240,38 @@ guest list, and an event with nobody left at it goes with them, since it is
 reachable from no page. A journal entry that mentioned them loses the mention
 and **keeps the text**: it is somebody's writing about a day, and deleting it to
 tidy up an index would be the module destroying a diary.
+
+### Syncing a copy of it
+
+A client that works offline, such as the
+[ocrm-mobile](https://github.com/gnacho/ocrm-mobile) phone app, cannot walk
+every contact of every address book on each sync. `GET changes?book=&since=`
+answers what moved past a cursor, as a list of `{seq, kind, op, id, item}`
+oldest first, plus the `next` cursor and whether there is another page.
+`since=0` returns the current state of the whole book, so the first sync and
+every later one take the same path. `GET changes/latest?book=` gives the
+present cursor, which is also how a client finds out the module is deployed at
+all: it answers `404` when it is not, and the app falls back to plain CardDAV.
+
+Three things about the log are worth knowing before building against it:
+
+- Entries are **one per row, not one per edit**. Editing a note twenty times
+  leaves one entry with a fresh `seq`, so the log is bounded by how much state
+  there is rather than by how much happened. A client past the old cursor is
+  told once.
+- The entry carries **no stored copy** of the row. `item` is rendered at
+  request time with the same code the collection endpoints use, so a client
+  cannot be handed a payload that drifted from the REST one, and it is absent
+  on a `delete`.
+- Moving a contact between address books is a **delete in the book it left and
+  an upsert in the one it arrived at**, which is why the log is keyed by book
+  as well: without the first half the row would sit in the old book's copy for
+  ever.
+
+It is recorded by SQLite triggers rather than at the call sites. The module
+mutates its tables from around forty places, counting orphan purges and contact
+moves, and a call site that forgets to log is a row the phone never hears about
+again.
 
 Addresses and possessions are deliberately **not** here. An address is the
 vCard's `ADR`, already synced by every CardDAV client, and giving it a second
