@@ -211,10 +211,18 @@ func TestTickSkipsAUserWithoutATopic(t *testing.T) {
 // enables delivery in March must not receive every reminder since January, and
 // an occurrence nobody received must not be recorded as delivered.
 func TestTickAdvancesAStaleOccurrenceWithoutSending(t *testing.T) {
-	c := &clock{t: time.Date(2026, time.March, 15, 10, 0, 0, 0, time.UTC)}
+	// The reminder has to be created *before* its day, or CreateReminder
+	// precomputes next_at as next year's occurrence and nothing is late at all.
+	// An earlier version of this test did exactly that and passed for the wrong
+	// reason; mutation testing is what found it.
+	c := &clock{t: time.Date(2026, time.March, 1, 10, 0, 0, 0, time.UTC)}
 	st := newStore(t, c)
 	setTopic(t, st, alice, "alice-topic")
-	r := addReminder(t, st, alice, "Ring Ada", 3, 10) // five days ago
+	r := addReminder(t, st, alice, "Ring Ada", 3, 10)
+	if got := time.Unix(*r.NextAt, 0).UTC(); got != time.Date(2026, time.March, 10, 0, 0, 0, 0, time.UTC) {
+		t.Fatalf("setup: next_at = %s, want 2026-03-10, so nothing below is actually late", got)
+	}
+	c.t = time.Date(2026, time.March, 15, 10, 0, 0, 0, time.UTC) // five days late
 
 	ntfy := &fakeNtfy{}
 	e := newEngine(st, ntfy)
@@ -236,6 +244,34 @@ func TestTickAdvancesAStaleOccurrenceWithoutSending(t *testing.T) {
 	}
 	if got := time.Unix(*next, 0).UTC(); got != time.Date(2027, time.March, 10, 0, 0, 0, 0, time.UTC) {
 		t.Fatalf("next occurrence = %s, want 2027-03-10", got)
+	}
+}
+
+// TestTickRefusesAnOccurrenceAlreadyRecordedAsDelivered covers the guard in the
+// query, `last_fired_at < next_at`.
+//
+// It is deliberately set up with SQL, because no code path reaches this state
+// today: firing always advances next_at past the occurrence it delivered, so
+// last_fired_at ends up below the new one. What the guard protects against is a
+// row where the advance did not happen - a manual edit, a restore, or a future
+// path that rewrites next_at backwards, such as realigning a reminder onto a
+// changed anchor date. Without it, such a row delivers on every single tick.
+func TestTickRefusesAnOccurrenceAlreadyRecordedAsDelivered(t *testing.T) {
+	c := &clock{t: time.Date(2026, time.March, 15, 10, 0, 0, 0, time.UTC)}
+	st := newStore(t, c)
+	setTopic(t, st, alice, "alice-topic")
+	r := addReminder(t, st, alice, "Ring Ada", 3, 15)
+
+	if _, err := st.DB().Exec(`UPDATE reminders SET last_fired_at = next_at WHERE id = ?`, r.ID); err != nil {
+		t.Fatalf("seed last_fired_at: %v", err)
+	}
+
+	ntfy := &fakeNtfy{}
+	if sent, err := newEngine(st, ntfy).Tick(context.Background()); err != nil || sent != 0 {
+		t.Fatalf("sent = %d, err = %v: this occurrence is already recorded as delivered", sent, err)
+	}
+	if n := len(ntfy.messages()); n != 0 {
+		t.Fatalf("%d messages published", n)
 	}
 }
 
