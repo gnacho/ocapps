@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
@@ -50,8 +51,9 @@ func New(cacheDir string) (*Service, error) {
 
 // cacheVersion salts the cache key: bump it whenever the generation of a
 // thumbnail changes, so the entries produced by the previous code are not
-// served (v2 applies the EXIF orientation, the v1 thumbnails are sideways).
-const cacheVersion = "v2"
+// served (v2 applies the EXIF orientation, the v1 thumbnails are sideways; v3
+// puts white behind a transparent image, the v2 ones have it on black).
+const cacheVersion = "v3"
 
 func cacheKey(href, etag string, maxSize int) string {
 	h := sha1.Sum([]byte(fmt.Sprintf("%s|%s|%s|%d", cacheVersion, href, etag, maxSize)))
@@ -172,6 +174,13 @@ func (s *Service) Get(ctx context.Context, dav *webdav.Client, href, etag string
 		}
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	// JPEG carries no alpha channel and a fresh RGBA is transparent *black*, so
+	// compositing a transparent source straight onto it encodes every
+	// see-through pixel as black. Logos and email signatures are dark ink on
+	// nothing, which turns them into black squares. White is the background
+	// here because the thumbnail is a cached JPEG shared by every client and
+	// every theme, and dark ink stays readable on it.
+	draw.Draw(dst, dst.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
 	draw.CatmullRom.Scale(dst, dst.Bounds(), img, b, draw.Over, nil)
 
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
