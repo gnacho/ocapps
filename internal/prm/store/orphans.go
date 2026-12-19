@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
 	"strings"
 )
@@ -11,27 +12,50 @@ import (
 // than deleting silently on a failed lookup, which would turn one unreachable
 // server into data loss, orphans are reported and purged on request.
 type Orphan struct {
-	Contact       string `json:"contact"`
-	Notes         int    `json:"notes"`
-	Dates         int    `json:"dates"`
-	Reminders     int    `json:"reminders"`
-	Activities    int    `json:"activities"`
-	Tasks         int    `json:"tasks"`
-	Relationships int    `json:"relationships"`
-	Gifts         int    `json:"gifts"`
-	Debts         int    `json:"debts"`
-	Pets          int    `json:"pets"`
+	Contact         string `json:"contact"`
+	Notes           int    `json:"notes"`
+	Dates           int    `json:"dates"`
+	Reminders       int    `json:"reminders"`
+	Activities      int    `json:"activities"`
+	Tasks           int    `json:"tasks"`
+	Relationships   int    `json:"relationships"`
+	Gifts           int    `json:"gifts"`
+	Debts           int    `json:"debts"`
+	Pets            int    `json:"pets"`
+	LifeEvents      int    `json:"life_events"`
+	JournalMentions int    `json:"journal_mentions"`
 }
 
 // prmTables are the tables scoped by (user, book, contact). Purging a contact
 // means deleting from all of them.
 //
-// `relationships` is NOT one of them: it names a contact in two columns, so
-// every loop over prmTables has a companion statement for it. Adding it here
-// would silently match only one of its two ends.
+// Three tables are NOT in the list, and each one has a companion statement
+// wherever this list is looped over:
+//
+//   - `relationships` names a contact in two columns, so being in the list
+//     would silently match only one of its two ends.
+//   - `life_event_participants` and `journal_entry_contacts` have no `user`,
+//     `book` or `updated_at` of their own: they reach them through their
+//     parent, which is what makes a life event shared and a journal entry
+//     about a day rather than about a person.
 var prmTables = []string{
 	"notes", "important_dates", "reminders", "activities", "tasks",
 	"gifts", "debts", "pets",
+}
+
+// contactRefs are the child tables that name a contact through a parent row.
+// `owner` is the parent that carries the (user, book) scope.
+var contactRefs = []struct {
+	table, parent, fk string
+}{
+	{"life_event_participants", "life_events", "event_id"},
+	{"journal_entry_contacts", "journal_entries", "entry_id"},
+}
+
+// inBook is the predicate that scopes a child table to one address book
+// through its parent.
+func inBook(ref struct{ table, parent, fk string }) string {
+	return ` ` + ref.fk + ` IN (SELECT id FROM ` + ref.parent + ` WHERE user = ? AND book = ?)`
 }
 
 // Contacts lists every contact UID with some PRM state in an address book.
@@ -51,6 +75,16 @@ func (s *Store) Contacts(b BookScope) ([]string, error) {
 		`SELECT contact FROM relationships WHERE user = ? AND book = ?`,
 		`SELECT other_contact FROM relationships WHERE user = ? AND book = ? AND other_contact IS NOT NULL`)
 	args = append(args, b.User, b.Book, b.User, b.Book)
+
+	// A participant of a life event and a contact a journal entry mentions are
+	// references like any other: a UID deleted from CardDAV leaves them
+	// pointing at nothing, and a scan that skipped them would report a clean
+	// book while a wedding still names the person who is gone.
+	for _, ref := range contactRefs {
+		union = append(union,
+			`SELECT contact FROM `+ref.table+` WHERE contact IS NOT NULL AND`+inBook(ref))
+		args = append(args, b.User, b.Book)
+	}
 
 	rows, err := s.db.Query(strings.Join(union, " UNION ")+` ORDER BY contact`, args...)
 	if err != nil {
@@ -141,6 +175,17 @@ func (s *Store) countsOf(b BookScope, contact string) (Orphan, error) {
 		b.User, b.Book, contact, contact).Scan(&o.Relationships); err != nil {
 		return o, fmt.Errorf("prm: count relationships: %w", err)
 	}
+	// The child tables count their own rows, not their parents': what a purge
+	// removes from a life event is one participant, and the event itself only
+	// goes if that was the last one.
+	refCounters := []*int{&o.LifeEvents, &o.JournalMentions}
+	for i, ref := range contactRefs {
+		if err := s.db.QueryRow(
+			`SELECT COUNT(*) FROM `+ref.table+` WHERE contact = ? AND`+inBook(ref),
+			contact, b.User, b.Book).Scan(refCounters[i]); err != nil {
+			return o, fmt.Errorf("prm: count %s: %w", ref.table, err)
+		}
+	}
 	return o, nil
 }
 
@@ -191,6 +236,48 @@ func (s *Store) PurgeContacts(b BookScope, contacts []string) (int64, error) {
 		}
 		total += n
 	}
+
+	// The child tables lose the rows that name the purged contact, and the two
+	// of them part company here.
+	//
+	// A life event needs at least one participant, so an event whose last
+	// participant has just gone is unreachable from every page and is removed
+	// with them. An event that still has somebody at it stays, with one fewer
+	// name: the wedding happened, and the guest list is now shorter.
+	//
+	// A journal entry needs nobody at all. Losing a mention loses the link to
+	// that contact's timeline and nothing else: the entry is somebody's
+	// writing about a day, and deleting it because the person it named is gone
+	// would be the module destroying a diary to tidy up an index.
+	for _, ref := range contactRefs {
+		for _, uid := range contacts {
+			res, err := tx.Exec(
+				`DELETE FROM `+ref.table+` WHERE contact = ? AND`+inBook(ref),
+				uid, b.User, b.Book)
+			if err != nil {
+				return 0, fmt.Errorf("prm: purge %s: %w", ref.table, err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return 0, fmt.Errorf("prm: purge %s: %w", ref.table, err)
+			}
+			total += n
+		}
+	}
+	res, err := tx.Exec(
+		`DELETE FROM life_events
+		  WHERE user = ? AND book = ?
+		    AND NOT EXISTS (SELECT 1 FROM life_event_participants p WHERE p.event_id = life_events.id)`,
+		b.User, b.Book)
+	if err != nil {
+		return 0, fmt.Errorf("prm: purge empty life events: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("prm: purge empty life events: %w", err)
+	}
+	total += n
+
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("prm: purge: %w", err)
 	}
@@ -264,10 +351,49 @@ func (s *Store) MoveContact(user string, from Scope, to Scope) (int64, error) {
 		total += n
 	}
 
+	// Life event participants and journal mentions.
+	//
+	// Only within one address book, for the reason relationships give: the
+	// parent row belongs to the origin book and may name people who are still
+	// in it, so following the contact across books would drag an event out of
+	// the vault it happened in. Those rows stay where they are and surface in
+	// the origin book's orphan scan, which is visible and reversible.
+	//
+	// UPDATE OR IGNORE and then a delete, rather than a plain update, because
+	// of the unique index: moving a UID onto one that is already at the same
+	// event would violate it and fail the whole move. The row that cannot move
+	// is then removed, since the fact it carried is already recorded by the row
+	// that was in the way.
+	if from.Book == to.Book {
+		for _, ref := range contactRefs {
+			moved, err := execCount(tx,
+				`UPDATE OR IGNORE `+ref.table+` SET contact = ? WHERE contact = ? AND`+inBook(ref),
+				to.Contact, from.Contact, user, from.Book)
+			if err != nil {
+				return 0, fmt.Errorf("prm: move contact in %s: %w", ref.table, err)
+			}
+			total += moved
+			if _, err := execCount(tx,
+				`DELETE FROM `+ref.table+` WHERE contact = ? AND`+inBook(ref),
+				from.Contact, user, from.Book); err != nil {
+				return 0, fmt.Errorf("prm: move contact in %s: %w", ref.table, err)
+			}
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("prm: move contact: %w", err)
 	}
 	return total, nil
+}
+
+// execCount runs a statement and reports how many rows it touched.
+func execCount(tx *sql.Tx, query string, args ...any) (int64, error) {
+	res, err := tx.Exec(query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // sameBookOnly adds the clause that keeps a cross book move from dragging the

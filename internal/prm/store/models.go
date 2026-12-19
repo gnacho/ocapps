@@ -162,6 +162,151 @@ type CivilDate struct {
 	Day   int  `json:"day"`
 }
 
+// LifeEvent is something that happened, shared by everybody it happened to.
+//
+// It is the first entity of this module that is not owned by one contact. The
+// participants are part of the event, so two people who were at the same
+// wedding read the same row with the same id: an edit from either page edits
+// the wedding, and a delete from either page deletes it for both. That is the
+// model Monica has, and it cannot be retrofitted onto one row per contact
+// without the usual consequence of duplicated facts, which is five rows to
+// correct and one of them left behind.
+type LifeEvent struct {
+	ID           int64                  `json:"id"`
+	Book         string                 `json:"book"`
+	Type         string                 `json:"type"`
+	Title        string                 `json:"title,omitempty"`
+	Description  string                 `json:"description,omitempty"`
+	Place        string                 `json:"place,omitempty"`
+	Date         EventDate              `json:"date"`
+	Participants []LifeEventParticipant `json:"participants"`
+	CreatedAt    int64                  `json:"created_at"`
+	UpdatedAt    int64                  `json:"updated_at"`
+}
+
+// LifeEventParticipant is somebody who was at an event. Contact is a vCard UID
+// and is empty for a participant recorded as a plain name, which is the same
+// compromise a relationship makes: the module cannot create a vCard, and
+// refusing the entry loses the fact.
+type LifeEventParticipant struct {
+	Contact string `json:"contact,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Role    string `json:"role,omitempty"`
+}
+
+// JournalEntry is a dated entry about a day, not about a person. It mentions
+// the contacts it is about, which is how it reaches their timelines, and it
+// mentions none most of the time.
+type JournalEntry struct {
+	ID        int64    `json:"id"`
+	Book      string   `json:"book"`
+	Date      DayDate  `json:"date"`
+	Title     string   `json:"title,omitempty"`
+	Body      string   `json:"body,omitempty"`
+	Mood      string   `json:"mood,omitempty"`
+	Mentions  []string `json:"mentions"`
+	CreatedAt int64    `json:"created_at"`
+	UpdatedAt int64    `json:"updated_at"`
+}
+
+// EventDate is the date of a life event: the year is known, the month and the
+// day may not be.
+//
+// It is the inverse of CivilDate, and the inversion is the point. A birthday
+// with no year is normal and a birthday with no day is useless; a life event is
+// the other way round, because the timeline groups by year and "they moved in
+// 2011" is a fact worth keeping even when the month is gone.
+type EventDate struct {
+	Year  int  `json:"year"`
+	Month *int `json:"month"`
+	Day   *int `json:"day"`
+}
+
+// DayDate is a complete calendar day: the date of a journal entry.
+//
+// It is a third date type rather than a reuse of EventDate because its columns
+// are NOT NULL, and scanning a NOT NULL column into a pointer in order to
+// assume it is never nil is how a nil dereference gets written later.
+type DayDate struct {
+	Year  int `json:"year"`
+	Month int `json:"month"`
+	Day   int `json:"day"`
+}
+
+// sortKey is unix midnight UTC of the civil parts, with an absent month or day
+// read as the first. It is what the timeline merges on, and it is never shown:
+// the parts are the date, and rendering this in a timezone behind UTC is what
+// puts an event on the day before.
+func (d EventDate) sortKey() int64 {
+	month, day := 1, 1
+	if d.Month != nil {
+		month = *d.Month
+	}
+	if d.Day != nil {
+		day = *d.Day
+	}
+	return time.Date(d.Year, time.Month(month), day, 0, 0, 0, 0, time.UTC).Unix()
+}
+
+// sortKey is unix midnight UTC of the day. Same rule: derived, never displayed.
+func (d DayDate) sortKey() int64 {
+	return time.Date(d.Year, time.Month(d.Month), d.Day, 0, 0, 0, 0, time.UTC).Unix()
+}
+
+// validateEventDate checks the date of a life event: a year within range, a day
+// only alongside a month, and a day that exists in its month.
+func validateEventDate(d EventDate) (EventDate, error) {
+	if d.Year < 1 || d.Year > 9999 {
+		return EventDate{}, fmt.Errorf("%w: a life event needs the year it happened", ErrInvalid)
+	}
+	if d.Month == nil {
+		if d.Day != nil {
+			return EventDate{}, fmt.Errorf("%w: a day with no month is not a date", ErrInvalid)
+		}
+		return EventDate{Year: d.Year}, nil
+	}
+	if *d.Month < 1 || *d.Month > 12 {
+		return EventDate{}, fmt.Errorf("%w: month %d out of range", ErrInvalid, *d.Month)
+	}
+	if d.Day == nil {
+		return EventDate{Year: d.Year, Month: d.Month}, nil
+	}
+	if *d.Day < 1 || *d.Day > daysInMonth(d.Year, time.Month(*d.Month)) {
+		return EventDate{}, fmt.Errorf("%w: %04d-%02d has no day %d", ErrInvalid, d.Year, *d.Month, *d.Day)
+	}
+	return EventDate{Year: d.Year, Month: d.Month, Day: d.Day}, nil
+}
+
+// validateDayDate checks the date of a journal entry, which has to be a whole
+// day: an entry about "some month in 2011" is a note, and this module has
+// notes.
+func validateDayDate(d DayDate) (DayDate, error) {
+	if d.Year < 1 || d.Year > 9999 {
+		return DayDate{}, fmt.Errorf("%w: a journal entry needs the day it is about", ErrInvalid)
+	}
+	if d.Month < 1 || d.Month > 12 {
+		return DayDate{}, fmt.Errorf("%w: month %d out of range", ErrInvalid, d.Month)
+	}
+	if d.Day < 1 || d.Day > daysInMonth(d.Year, time.Month(d.Month)) {
+		return DayDate{}, fmt.Errorf("%w: %04d-%02d has no day %d", ErrInvalid, d.Year, d.Month, d.Day)
+	}
+	return d, nil
+}
+
+// normaliseMood validates the mood of a journal entry. An empty mood stays
+// empty: an entry written without one must not be filed as "ok", which is an
+// answer the writer did not give.
+func normaliseMood(mood string) (string, error) {
+	m := strings.ToLower(strings.TrimSpace(mood))
+	if m == "" {
+		return "", nil
+	}
+	if !moods[m] {
+		return "", fmt.Errorf("%w: unknown mood %q", ErrInvalid, mood)
+	}
+	return m, nil
+}
+
 // Valid values of the enumerated columns. They are mirrored by CHECK
 // constraints in the schema: validating here turns a constraint violation into
 // a 400 with a readable message instead of a 500.
@@ -172,6 +317,9 @@ var (
 	giftStatuses   = map[string]bool{"idea": true, "given": true, "received": true}
 	debtDirections = map[string]bool{"they_owe": true, "i_owe": true}
 	debtStatuses   = map[string]bool{"outstanding": true, "settled": true}
+	// Monica's five, used as they are. A scale of ten invites a precision
+	// nobody has about their own week.
+	moods = map[string]bool{"great": true, "good": true, "ok": true, "down": true, "awful": true}
 )
 
 // normaliseGiftStatus validates the status of a gift, defaulting to "idea":
