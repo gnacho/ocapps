@@ -15,16 +15,14 @@ import (
 // migration and no risk of a row pointing at a type id that was edited away.
 // The price is that user-defined types, which Monica does support, are not
 // possible yet; that needs a types table and a merge story for the built-ins.
+// A type whose inverse is itself is symmetric ("sibling" reads the same from
+// both ends), which the client can tell by comparing the two fields; there is
+// no flag for it, so the rule lives in one place.
 type RelationshipType struct {
 	Slug    string `json:"slug"`
 	Inverse string `json:"inverse"`
 	Group   string `json:"group"`
 }
-
-// Symmetric reports whether the type reads the same from both ends, which is
-// what lets the UI say "sibling of" in either direction without asking which
-// row it is looking at.
-func (t RelationshipType) Symmetric() bool { return t.Slug == t.Inverse }
 
 // Relationship type groups.
 const (

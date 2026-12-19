@@ -147,8 +147,8 @@ notices.
 `OCAPPS_PRM_ENABLED=true` adds `/index.php/apps/prm/api/v1/`, the backend of the
 [opencloud-contacts](https://github.com/gnacho/opencloud-contacts) address book
 for everything a vCard cannot hold: notes about a person, important dates,
-reminders, the encounters you log ("called her on Tuesday") and the tasks you
-owe them.
+reminders, the encounters you log ("called her on Tuesday"), the tasks you owe
+them and how they are related to each other.
 
 The module **owns no contact**. Identity stays in CardDAV and each row points at
 a contact by address book path plus vCard UID, which has two consequences worth
@@ -170,13 +170,24 @@ notes.
 
 | Route | What it does |
 |---|---|
-| `notes`, `dates`, `reminders`, `activities`, `tasks` | CRUD of each collection for one contact |
+| `notes`, `dates`, `reminders`, `activities`, `tasks`, `relationships` | CRUD of each collection for one contact |
+| `GET relationship-types` | The relationship catalogue: every slug with the slug it inverts to and its group |
+| `GET relationships/graph?book=&contact=&depth=` | The family neighbourhood as nodes and edges (default depth 2, capped at 4) |
 | `POST reminders/{id}/dismiss` | Acknowledges a reminder and advances it to its next occurrence |
 | `GET reminders/upcoming?book=` | What is due in a window (default: the next 30 days) |
 | `GET tasks/open?book=` | Open tasks across the address book |
 | `GET timeline?book=&contact=` | Notes, activities and completed tasks merged, newest first, keyset paginated |
 | `GET summary?book=` | Per contact: last activity, next reminder and counts, for the list view |
 | `GET contacts?book=`, `POST orphans/scan`, `POST orphans/purge`, `POST contacts/move` | Maintenance against what CardDAV actually holds |
+
+A relationship is stored **once** and read from whichever end asks for it: the
+row that says "A is B's parent" answers B with `parent` and A with `child`, in
+the latter case flagged as `reverse`. Monica keeps two rows and syncs them
+through a reverse name; one row makes the symmetry a property of the schema, so
+a partial write cannot leave a one way relationship that no screen explains.
+Both ends must live in the same address book, and the other end may be a free
+text name instead of a UID, for the relative who is not in the address book -
+the module cannot create a vCard for them.
 
 Data lives in `<OCAPPS_DATA_DIR>/prm/prm.db`, separate from the other modules
 (decision D2), so turning the module off leaves it untouched.

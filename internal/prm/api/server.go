@@ -82,9 +82,18 @@ func (s *Server) Router() http.Handler {
 		remove: s.store.DeleteTask,
 	})
 
+	s.collection(mux, "relationships", collectionHandlers{
+		list:   func(sc store.Scope) (any, error) { return s.store.ListRelationships(sc) },
+		create: func(sc store.Scope, r *http.Request) (any, error) { return s.createRelationship(sc, r) },
+		update: func(user string, id int64, r *http.Request) (any, error) { return s.updateRelationship(user, id, r) },
+		remove: s.store.DeleteRelationship,
+	})
+
 	mux.HandleFunc("POST "+b+"reminders/{id}/dismiss", s.handleDismissReminder)
 	mux.HandleFunc("GET "+b+"reminders/upcoming", s.handleUpcoming)
 	mux.HandleFunc("GET "+b+"tasks/open", s.handleOpenTasks)
+	mux.HandleFunc("GET "+b+"relationships/graph", s.handleRelationshipGraph)
+	mux.HandleFunc("GET "+b+"relationship-types", s.handleRelationshipTypes)
 	mux.HandleFunc("GET "+b+"timeline", s.handleTimeline)
 	mux.HandleFunc("GET "+b+"summary", s.handleSummary)
 	mux.HandleFunc("GET "+b+"contacts", s.handleContacts)

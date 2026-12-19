@@ -275,6 +275,49 @@ func (s *Server) handleMoveContact(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, http.StatusOK, map[string]any{"moved": moved}, err)
 }
 
+// --- Relationships ----------------------------------------------------------
+
+func (s *Server) createRelationship(sc store.Scope, r *http.Request) (any, error) {
+	var in store.RelationshipInput
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	return s.store.CreateRelationship(sc, in)
+}
+
+func (s *Server) updateRelationship(user string, id int64, r *http.Request) (any, error) {
+	var in store.RelationshipInput
+	if err := decode(r, &in); err != nil {
+		return nil, err
+	}
+	return s.store.UpdateRelationship(user, id, in)
+}
+
+// handleRelationshipTypes returns the relationship catalogue: every slug with
+// the slug it inverts to and the group it belongs to.
+//
+// It is served rather than hardcoded in the client so that the two copies
+// cannot disagree about what a type inverts to, which would show a contact as
+// its own grandparent. The answer only depends on the build, so it is
+// cacheable and needs no scope.
+func (s *Server) handleRelationshipTypes(w http.ResponseWriter, r *http.Request) {
+	httpx.WriteJSON(w, http.StatusOK, store.RelationshipTypes())
+}
+
+// handleRelationshipGraph returns the family neighbourhood of a contact as
+// nodes and edges. Layout is the client's job and names come from the vCards
+// it already holds, so only UIDs travel.
+func (s *Server) handleRelationshipGraph(w http.ResponseWriter, r *http.Request) {
+	sc, err := s.scope(r)
+	if err != nil {
+		httpx.ErrorStatus(w, r, err)
+		return
+	}
+	depth := int(intQuery(r.URL.Query().Get("depth"), 0))
+	out, err := s.store.RelationshipGraph(sc, depth)
+	s.respond(w, r, http.StatusOK, out, err)
+}
+
 // intQuery parses an integer query parameter, falling back to def when it is
 // absent or malformed. A bad limit degrades into the default instead of a 400:
 // it is a hint, not part of the contract.

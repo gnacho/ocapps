@@ -217,6 +217,34 @@ func TestUpdateRelationshipFromTheOtherEnd(t *testing.T) {
 	}
 }
 
+// TestSummaryCountsRelationshipsAtBothEnds: the panel shows a badge per tab
+// from the book summary, so a relationship the other end cannot see in its
+// counter is a tab the user never opens.
+func TestSummaryCountsRelationshipsAtBothEnds(t *testing.T) {
+	s := openTestStore(t)
+	if _, err := s.CreateRelationship(scopeFor(uid), RelationshipInput{Other: uidB, Type: "parent"}); err != nil {
+		t.Fatalf("CreateRelationship(pair): %v", err)
+	}
+	if _, err := s.CreateRelationship(scopeFor(uid), RelationshipInput{OtherName: "Grandma Rose", Type: "grandparent"}); err != nil {
+		t.Fatalf("CreateRelationship(name): %v", err)
+	}
+
+	sum, err := s.Summary(bookA())
+	if err != nil {
+		t.Fatalf("Summary: %v", err)
+	}
+	if got := sum.Contacts[uid]; got == nil || got.Relationships != 2 {
+		t.Fatalf("subject end = %+v, want 2 relationships", got)
+	}
+	if got := sum.Contacts[uidB]; got == nil || got.Relationships != 1 {
+		t.Fatalf("other end = %+v, want 1 relationship", got)
+	}
+	// A free text name is not a contact of the book: it gets no summary row.
+	if _, ok := sum.Contacts["Grandma Rose"]; ok {
+		t.Error("a free text name was summarised as a contact")
+	}
+}
+
 func TestRelationshipIsScopedToItsOwner(t *testing.T) {
 	s := openTestStore(t)
 	created, err := s.CreateRelationship(scopeFor(uid), RelationshipInput{Other: uidB, Type: "friend"})
