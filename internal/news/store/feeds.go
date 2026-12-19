@@ -116,7 +116,13 @@ func (s *Store) createFeed(userID int64, url string, folderID *int64, title, lin
 		if err != nil {
 			return nil, err
 		}
-		if id, _ := r.LastInsertId(); id > newest {
+		id, _ := r.LastInsertId()
+		if id > 0 {
+			if err := indexItemFTS(tx, id, it.Title, it.Body, it.URL); err != nil {
+				return nil, err
+			}
+		}
+		if id > newest {
 			newest = id
 		}
 	}
@@ -160,8 +166,12 @@ func (s *Store) ReplaceFeedItems(feedID, userID int64, title, link string, items
 		}
 		if n, _ := r.RowsAffected(); n > 0 {
 			inserted += n
+			id, _ := r.LastInsertId()
+			if err := indexItemFTS(tx, id, it.Title, it.Body, it.URL); err != nil {
+				return 0, err
+			}
 			// auto-mark-read (#40): user rules that match the title
-			if id, _ := r.LastInsertId(); id > 0 && autoReadMatches(auto, it.Title) {
+			if id > 0 && autoReadMatches(auto, it.Title) {
 				if _, err := tx.Exec(`UPDATE items SET unread = 0, last_modified = ? WHERE id = ?`, now(), id); err != nil {
 					return 0, err
 				}

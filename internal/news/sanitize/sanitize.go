@@ -6,8 +6,13 @@
 package sanitize
 
 import (
+	"html"
+
 	"github.com/microcosm-cc/bluemonday"
 )
+
+// strict strips every tag and attribute (plain text only).
+var strict = bluemonday.StrictPolicy()
 
 var policy *bluemonday.Policy
 
@@ -48,4 +53,16 @@ func Body(html string) string {
 		return ""
 	}
 	return policy.Sanitize(html)
+}
+
+// Text returns the plain-text content of an HTML fragment: every tag and
+// attribute is removed and the character entities are decoded (&amp; -> &,
+// &aacute; -> á). It is used to index the article body in the FTS table
+// without the HTML noise (FTS would otherwise tokenize "p", "a", "href",
+// "img", "src" and every URL as searchable words).
+func Text(body string) string {
+	if body == "" {
+		return ""
+	}
+	return html.UnescapeString(strict.Sanitize(body))
 }

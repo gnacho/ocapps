@@ -122,11 +122,10 @@ func (s *Store) CountItems(f ItemFilter) (int64, error) {
 	return n, nil
 }
 
-// SearchItems searches the user articles whose title, body or URL contains
-// the query (case-insensitive). It reuses the same ItemFilter scoping
-// (type/id) and excludes the filtered ones by default.
-func (s *Store) SearchItems(f ItemFilter, query string, limit int) ([]Item, error) {
-	like := "%" + strings.ToLower(query) + "%"
+// searchFilter builds the WHERE clauses (and args) of SearchItems scoping
+// (user, type/id, getRead, includeFiltered) without the search predicate, so
+// the LIKE and the FTS paths share the exact same ItemFilter semantics.
+func searchFilter(f ItemFilter) ([]string, []any, error) {
 	var where []string
 	var args []any
 	where = append(where, "i.user_id = ?")
@@ -143,7 +142,7 @@ func (s *Store) SearchItems(f ItemFilter, query string, limit int) ([]Item, erro
 		where = append(where, "i.starred = 1")
 	case 3: // all
 	default:
-		return nil, fmt.Errorf("invalid type: %d", f.Type)
+		return nil, nil, fmt.Errorf("invalid type: %d", f.Type)
 	}
 	if !f.GetRead {
 		where = append(where, "i.unread = 1")
@@ -151,12 +150,46 @@ func (s *Store) SearchItems(f ItemFilter, query string, limit int) ([]Item, erro
 	if !f.IncludeFiltered {
 		where = append(where, "i.filtered = 0")
 	}
-	where = append(where,
-		"(LOWER(i.title) LIKE ? OR LOWER(i.body) LIKE ? OR LOWER(i.url) LIKE ?)")
-	args = append(args, like, like, like)
+	return where, args, nil
+}
 
-	q := "SELECT " + itemsCols + " FROM items i LEFT JOIN feeds x ON x.id = i.feed_id WHERE " +
-		strings.Join(where, " AND ")
+// SearchItems searches the user articles whose title, body or URL matches the
+// query, reusing the same ItemFilter scoping (type/id) and excluding the
+// filtered ones by default. It prefers the FTS5 index; while the index is
+// still empty (backfill pending) it falls back to the old LIKE scan so the
+// search does not return zero results. A query that becomes empty after
+// cleanup returns no results (the old LIKE '%' would have matched everything).
+//
+// Note the semantics change: LIKE matched substrings anywhere ("obierno" found
+// "gobierno"), while FTS5 matches word prefixes ("obierno" no longer finds
+// "gobierno"); in exchange case and accent folding now work for Spanish.
+func (s *Store) SearchItems(f ItemFilter, query string, limit int) ([]Item, error) {
+	match := ftsQuery(query)
+	if match == "" {
+		return nil, nil
+	}
+	where, args, err := searchFilter(f)
+	if err != nil {
+		return nil, err
+	}
+
+	ready, err := s.ftsReady()
+	if err != nil {
+		return nil, err
+	}
+	from := " FROM items i LEFT JOIN feeds x ON x.id = i.feed_id"
+	if ready {
+		from = " FROM items i JOIN items_fts ON items_fts.rowid = i.id LEFT JOIN feeds x ON x.id = i.feed_id"
+		where = append(where, "items_fts MATCH ?")
+		args = append(args, match)
+	} else {
+		like := "%" + strings.ToLower(query) + "%"
+		where = append(where,
+			"(LOWER(i.title) LIKE ? OR LOWER(i.body) LIKE ? OR LOWER(i.url) LIKE ?)")
+		args = append(args, like, like, like)
+	}
+
+	q := "SELECT " + itemsCols + from + " WHERE " + strings.Join(where, " AND ")
 	if f.OldestFirst {
 		q += " ORDER BY i.id ASC"
 	} else {
