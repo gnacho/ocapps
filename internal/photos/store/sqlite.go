@@ -1314,36 +1314,64 @@ type YearCount struct {
 
 // Calendar returns the years (and months) with photos of the owner, descending.
 // It excludes archived ones.
-func (s *Store) Calendar(ctx context.Context, owner string) ([]YearCount, error) {
+// The grouping is done in Go and not with GROUP BY, because strftime(…,
+// 'unixepoch') always resolves in UTC: a photo taken at 00:30 on 1 January east
+// of UTC would be filed under the previous December, and the scrubber would
+// show a month whose count does not match the grid. Only the taken_at column
+// travels, one int64 per asset, and time.Time applies the zone offset that was
+// in force on each date, daylight saving included, which an offset added inside
+// the query could not do.
+func (s *Store) Calendar(ctx context.Context, owner string, loc *time.Location) ([]YearCount, error) {
+	if loc == nil {
+		loc = time.UTC
+	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT CAST(strftime('%Y', taken_at, 'unixepoch') AS INT) AS y,
-		        CAST(strftime('%m', taken_at, 'unixepoch') AS INT) AS m, count(*)
-		 FROM assets WHERE owner = ? AND deleted_at IS NULL AND is_archived = 0
-		 GROUP BY y, m ORDER BY y DESC, m DESC`, owner)
+		`SELECT taken_at FROM assets
+		 WHERE owner = ? AND deleted_at IS NULL AND is_archived = 0`, owner)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	byYear := map[int]*YearCount{}
-	order := []int{}
+
+	counts := map[[2]int]int64{}
 	for rows.Next() {
-		var y, m int
-		var c int64
-		if err := rows.Scan(&y, &m, &c); err != nil {
+		var ts int64
+		if err := rows.Scan(&ts); err != nil {
 			return nil, err
 		}
-		if byYear[y] == nil {
-			byYear[y] = &YearCount{Year: y, Months: []MonthCount{}}
-			order = append(order, y)
+		t := time.Unix(ts, 0).In(loc)
+		counts[[2]int{t.Year(), int(t.Month())}]++
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	keys := make([][2]int, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	// Descending by year and then by month, which is the order the scrubber
+	// reads and what the SQL used to guarantee.
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i][0] != keys[j][0] {
+			return keys[i][0] > keys[j][0]
 		}
-		byYear[y].Count += c
-		byYear[y].Months = append(byYear[y].Months, MonthCount{Month: m, Count: c})
-	}
+		return keys[i][1] > keys[j][1]
+	})
+
 	out := []YearCount{}
-	for _, y := range order {
-		out = append(out, *byYear[y])
+	byYear := map[int]int{}
+	for _, k := range keys {
+		idx, ok := byYear[k[0]]
+		if !ok {
+			out = append(out, YearCount{Year: k[0], Months: []MonthCount{}})
+			idx = len(out) - 1
+			byYear[k[0]] = idx
+		}
+		out[idx].Count += counts[k]
+		out[idx].Months = append(out[idx].Months, MonthCount{Month: k[1], Count: counts[k]})
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // Stats of the owner (the global admin endpoints DO NOT exist, H8).

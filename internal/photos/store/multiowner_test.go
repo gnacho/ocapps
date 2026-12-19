@@ -113,8 +113,8 @@ func TestMultiOwnerIsolation(t *testing.T) {
 	}
 
 	// calendar per owner
-	calA, _ := st.Calendar(ctx, "alice")
-	calB, _ := st.Calendar(ctx, "bob")
+	calA, _ := st.Calendar(ctx, "alice", time.UTC)
+	calB, _ := st.Calendar(ctx, "bob", time.UTC)
 	if len(calA) != 1 || len(calB) != 1 {
 		t.Fatalf("calendar: %+v %+v", calA, calB)
 	}
