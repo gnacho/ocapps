@@ -12,6 +12,7 @@ import (
 
 	"github.com/gnacho/ocapps/internal/common/auth"
 	"github.com/gnacho/ocapps/internal/common/webdav"
+	"github.com/gnacho/ocapps/internal/photos/index"
 )
 
 // sessionTTL is the inactivity after which a Bearer session is purged (H8
@@ -409,4 +410,46 @@ func (r *registry) activeBasicOwners() []string {
 		}
 	}
 	return out
+}
+
+// FolderExistsInAnySpace answers the question PUT /api/settings has to ask
+// before storing a scan root: does this folder exist anywhere the owner can
+// see it. Any space counts, not just the personal one, because somebody whose
+// photos live in a project space is making a legitimate choice.
+//
+// The drive list is refreshed first. The cached one would be enough most of
+// the time and wrong in the case that matters: a folder just created from the
+// web UI, in a space that did not exist at the last scan, is precisely what
+// somebody configures this setting right after doing.
+//
+// An error means the question could not be answered, which the caller must not
+// read as "no": the spaces are consulted in order and the first failure is
+// returned only if no space answered yes, so one unreachable space does not
+// veto a folder that plainly exists in another.
+func (r *registry) FolderExistsInAnySpace(ctx context.Context, owner, root string) (bool, error) {
+	sess := r.get(owner)
+	if sess == nil || sess.dav == nil {
+		return false, errors.New("no active session for this owner")
+	}
+	drives, err := r.listDrives(ctx, sess, owner)
+	if err != nil {
+		return false, err
+	}
+	if len(drives) == 0 {
+		return false, errors.New("no spaces visible for this owner")
+	}
+	var firstErr error
+	for _, d := range drives {
+		ok, err := index.FolderExists(ctx, sess.dav, d.WebDAVURL, root)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if ok {
+			return true, nil
+		}
+	}
+	return false, firstErr
 }

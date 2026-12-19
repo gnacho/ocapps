@@ -26,16 +26,21 @@ import (
 //   - The queue dedupes by owner and has a global semaphore of 2 concurrent
 //     scans, each scan has a 2h timeout (as before).
 type scheduler struct {
-	reg    *registry
-	st     *store.Store
-	log    *slog.Logger
-	exifW  *exif.Worker
-	root   string
-	every  time.Duration
-	tmo    time.Duration // timeout per scan (2h)
-	sweep  time.Duration // purge period of Bearer sessions >24h
-	maxPar chan struct{} // global semaphore of concurrent scans
-	hub    *live.Hub     // optional: change notification to connected clients
+	reg   *registry
+	st    *store.Store
+	log   *slog.Logger
+	exifW *exif.Worker
+	// defaultRoot is the scan root of the deployment
+	// (OCAPPS_PHOTOS_SCAN_ROOT). It is only the fallback: an owner who
+	// configured their own root in owner_settings overrides it (issue #37),
+	// because where somebody keeps their photos is a property of their library
+	// and not of the server they happen to use.
+	defaultRoot string
+	every       time.Duration
+	tmo         time.Duration // timeout per scan (2h)
+	sweep       time.Duration // purge period of Bearer sessions >24h
+	maxPar      chan struct{} // global semaphore of concurrent scans
+	hub         *live.Hub     // optional: change notification to connected clients
 
 	mu       sync.Mutex
 	queued   map[string]bool
@@ -47,7 +52,7 @@ type scheduler struct {
 func newScheduler(reg *registry, st *store.Store, exifW *exif.Worker, root string, every time.Duration, log *slog.Logger) *scheduler {
 	return &scheduler{
 		reg: reg, st: st, exifW: exifW, log: log,
-		root: root, every: every,
+		defaultRoot: root, every: every,
 		tmo:      2 * time.Hour,
 		sweep:    time.Hour,
 		maxPar:   make(chan struct{}, 2),
@@ -198,13 +203,24 @@ func (s *scheduler) scanOne(ctx context.Context, owner string) {
 	// the budget of the spaces that come after it (measured on
 	// drive.domatix.cloud: 11k photos plus their folders took the whole 2h
 	// cycle and the second space was never scanned).
+	// The root is resolved once per pass, not once per process: the owner may
+	// have changed it from the app since the last scan (issue #37), and a scan
+	// that keeps using the old value would silently contradict what the
+	// settings screen reports. A read failure is not a reason to walk the
+	// wrong tree, so the pass is abandoned and retried on the next activity.
+	root, err := s.st.ScanRootFor(ctx, owner, s.defaultRoot)
+	if err != nil {
+		s.log.Error("scan: scan root not readable", "owner", owner, "err", err)
+		return
+	}
+
 	deadline := s.tmo
 	complete := true
 	for _, d := range spaces {
 		space := index.Space{ID: d.ID, Name: d.Name, Type: d.DriveType, WebDAVURL: d.WebDAVURL}
 		ssctx, cancel := context.WithTimeout(ctx, deadline)
 		started := time.Now()
-		err := scanner.ScanSpace(ssctx, owner, space, s.root)
+		err := scanner.ScanSpace(ssctx, owner, space, root)
 		cancel()
 		if err != nil {
 			if errors.Is(err, webdav.ErrUnauthorized) {
@@ -217,6 +233,23 @@ func (s *scheduler) scanOne(ctx context.Context, owner string) {
 			continue
 		}
 		s.log.Info("space scanned", "owner", owner, "space", d.Name, "duration", time.Since(started).Round(time.Second))
+		// Leftovers of a previous root. The scan of a space only soft-deletes
+		// inside the prefix it walked, so everything indexed under an earlier
+		// root stays alive forever: never walked, never marked as gone, still
+		// listed in the gallery. Now that the owner can change the root from
+		// the app (issue #37) that would be a rubbish factory - on
+		// drive.domatix.cloud the equivalent was 11.472 rows and 186 MB of
+		// thumbnails, cleared with hand-written SQL against production.
+		//
+		// Only after a space finished without error, and scoped to that space,
+		// so a partial pass cannot retire rows it simply did not reach.
+		if n, err := s.st.SoftDeleteOutsideRoot(ctx, owner,
+			index.ScanPrefix(space.WebDAVURL, ""), index.ScanPrefix(space.WebDAVURL, root)); err != nil {
+			s.log.Error("scan: leftovers of a previous root not retired", "owner", owner, "space", d.Name, "err", err)
+		} else if n > 0 {
+			s.log.Info("scan: rows outside the scan root retired", "owner", owner, "space", d.Name, "root", root, "removed", n)
+			s.publishIndexChange(owner)
+		}
 	}
 	// A space the owner lost access to is never walked, so its rows would stay
 	// alive forever (issue #70). It is pruned only when every selected space
@@ -239,6 +272,19 @@ func (s *scheduler) scanOne(ctx context.Context, owner string) {
 	s.mu.Lock()
 	s.lastScan[owner] = time.Now()
 	s.mu.Unlock()
+
+	// The in-memory time above decides when the next scan is due and dies with
+	// the process. This one is the copy the owner gets to see, so it is only
+	// written by a pass that walked every space without failing: a timestamp
+	// shown next to "no new photos" has to mean the index was really fresh at
+	// that moment, and a partial pass does not prove that. A scan that never
+	// completed leaves it NULL, which is a different and equally honest
+	// answer.
+	if complete {
+		if err := s.st.MarkScanned(ctx, owner, time.Now()); err != nil {
+			s.log.Error("scan: completion not recorded", "owner", owner, "err", err)
+		}
+	}
 
 	// The EXIF backlog gets its own budget: the scan above may have used the
 	// whole cycle timeout, and the dates of what was just indexed are what the

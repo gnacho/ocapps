@@ -64,6 +64,10 @@ const PublicPrefix = "/ocphotos-api"
 type Config struct {
 	Token  string // DEPRECATED static Bearer (OCAPPS_PHOTOS_TOKEN), "" = disabled
 	Secret []byte // mediasecret to sign video URLs (cred.LoadOrCreateSecret, Q3)
+	// DefaultScanRoot is the scan root of the deployment
+	// (OCAPPS_PHOTOS_SCAN_ROOT), reported by GET /api/settings as the value an
+	// owner inherits while they have not chosen their own (issue #37).
+	DefaultScanRoot string
 }
 
 // SessionProvider connects the API with the in-memory session registry of the
@@ -119,7 +123,8 @@ type Server struct {
 	provider  SessionProvider
 	cfg       Config
 	log       *slog.Logger
-	hub       *live.Hub // optional: without a hub there is no stream (SetHub)
+	hub       *live.Hub   // optional: without a hub there is no stream (SetHub)
+	rootCheck RootChecker // optional: without it PUT /api/settings does not verify the folder
 }
 
 func New(st *store.Store, th *thumb.Service, gc *geo.Geocoder, v *auth.GraphValidator, sp SessionProvider, cfg Config, log *slog.Logger) *Server {
@@ -196,6 +201,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+PublicPrefix+"/api/assets/{id}/albums", s.assetAlbums)
 	mux.HandleFunc("POST "+PublicPrefix+"/api/albums/{id}/assets", s.addToAlbum)
 	mux.HandleFunc("DELETE "+PublicPrefix+"/api/albums/{id}/assets/{assetId}", s.removeFromAlbum)
+	mux.HandleFunc("GET "+PublicPrefix+"/api/settings", s.getSettings)
+	mux.HandleFunc("PUT "+PublicPrefix+"/api/settings", s.putSettings)
 	mux.HandleFunc("POST "+PublicPrefix+"/api/admin/rescan", s.rescan)
 	mux.HandleFunc("POST "+PublicPrefix+"/api/admin/exif", s.exifBacklog)
 	// Invalidation channel (SSE): the client stops asking every N seconds and
