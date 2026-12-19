@@ -16,7 +16,43 @@ Reference: [`docs/SPEC.md`](../docs/SPEC.md) §5.4, §8 (H6) and §9.
 | [`extensions.conf.example`](extensions.conf.example) | Template for `/etc/ocapps/extensions.conf` (app, repo and asset pattern) |
 | [`docker-compose.example.yml`](docker-compose.example.yml) | `ocapps` service for the OpenCloud compose project (§[Docker Compose deployment](#docker-compose-deployment)) |
 | [`ocapps-ext-update.service`](ocapps-ext-update.service) · [`ocapps-ext-update.timer`](ocapps-ext-update.timer) | Optional weekly update |
+| [`ocapps-thumb-warm.sh`](ocapps-thumb-warm.sh) · [`ocapps-thumb-warm.service`](ocapps-thumb-warm.service) | Pre-generates the photos thumbnail cache (§[Warming up the thumbnail cache](#warming-up-the-thumbnail-cache)) |
 | [`repo-notices/`](repo-notices/) | Draft notices for the app repos' READMEs |
+
+## Warming up the thumbnail cache
+
+A thumbnail is generated the first time it is asked for, which means that after
+a fresh scan, a bulk import or a cache version bump, the first person to open
+the gallery pays for all of them. This walks the index and asks for every
+thumbnail ahead of time, at idle priority.
+
+```sh
+install -m 755 deploy/ocapps-thumb-warm.sh /usr/local/sbin/ocapps-thumb-warm
+install -m 644 deploy/ocapps-thumb-warm.service /etc/systemd/system/
+systemctl daemon-reload
+
+systemctl start --no-block ocapps-thumb-warm   # blocks without --no-block: Type=oneshot
+journalctl -fu ocapps-thumb-warm               # follow it
+systemctl stop ocapps-thumb-warm               # safe to interrupt, it is idempotent
+```
+
+It reads `/etc/ocapps/env` for the listen port and for the background-scan
+credentials of **every** user in `OCAPPS_PHOTOS_USERS`, and needs `curl` and
+`python3`. Requests go two at a time with a pause between pages; on a library of
+11.5k assets it costs around a minute of CPU.
+
+There is no timer, and the unit ships without an `[Install]` section on
+purpose: warming up is something you do after a cache version bump or an
+import, not every week. A scheduled run would spend hours re-requesting
+thumbnails that are already there.
+
+**Why this is in the repository at all.** It used to live only on the server,
+as a file somebody had written there once. The default listen port then moved
+from 8096, because it collided with Jellyfin, to 8077, and the script kept
+pointing at the old one: the warm-up failed with a connection error on every
+run until somebody went looking. Nothing versioned the file, so nothing
+reviewed it either, and its user list parsing had been wrong since photos
+became multi-tenant.
 
 ## Web extensions: install and update without doing it by hand
 
