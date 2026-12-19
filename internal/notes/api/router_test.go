@@ -645,9 +645,10 @@ func TestRouterGetNotesFilters(t *testing.T) {
 		t.Fatalf("category filter = %+v, want the life note only", byCategory)
 	}
 
-	// Excluding a field strips it from every note and keeps the rest. The
-	// handler only builds the trimmed projection for two or more fields (a
-	// single value falls through, inherited from the original ocnotes API).
+	// Excluding fields strips every one of them from every note and keeps the
+	// rest. This used to assert only that content was gone, which it was for
+	// the wrong reason: the projection dropped content whatever was named and
+	// kept etag regardless.
 	w = do(t, h, http.MethodGet, Base+"notes?exclude=content,etag", nil)
 	var withoutContent []map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &withoutContent); err != nil {
@@ -660,9 +661,155 @@ func TestRouterGetNotesFilters(t *testing.T) {
 		if _, hasContent := n["content"]; hasContent {
 			t.Fatalf("note %+v still carries content", n)
 		}
+		if _, hasEtag := n["etag"]; hasEtag {
+			t.Fatalf("note %+v still carries etag", n)
+		}
 		if n["title"] == nil || n["id"] == nil {
 			t.Fatalf("note %+v lost the fields that must stay", n)
 		}
+	}
+}
+
+// The exclude parameter is the one most clients send, and it was broken for
+// its most common value: a single field never trimmed anything, because the
+// projection was only built for two or more values (issue #57).
+func TestRouterGetNotesExclude(t *testing.T) {
+	_, h := newRouterServer(t)
+	createNote(t, h, "note", "body")
+
+	list := func(t *testing.T, query string) map[string]any {
+		t.Helper()
+		w := do(t, h, http.MethodGet, Base+"notes"+query, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", w.Code)
+		}
+		var notes []map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &notes); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(notes) != 1 {
+			t.Fatalf("notes = %d, want 1", len(notes))
+		}
+		return notes[0]
+	}
+
+	t.Run("a single field is trimmed", func(t *testing.T) {
+		n := list(t, "?exclude=content")
+		if _, has := n["content"]; has {
+			t.Fatalf("note %+v still carries content", n)
+		}
+		if n["title"] != "note" || n["id"] == nil || n["etag"] == nil {
+			t.Fatalf("note %+v lost a field that was not excluded", n)
+		}
+	})
+
+	t.Run("any attribute can be excluded, not only content", func(t *testing.T) {
+		n := list(t, "?exclude=title")
+		if _, has := n["title"]; has {
+			t.Fatalf("note %+v still carries title", n)
+		}
+		if n["content"] != "body" {
+			t.Fatalf("note %+v lost content, which was not excluded", n)
+		}
+	})
+
+	// The mirror of the original bug: content used to be dropped whenever two
+	// or more fields were named, even when none of them was content.
+	t.Run("a field that was not named survives", func(t *testing.T) {
+		n := list(t, "?exclude=title,category")
+		if n["content"] != "body" {
+			t.Fatalf("note %+v dropped content nobody excluded", n)
+		}
+	})
+
+	t.Run("an empty or unknown value asks for nothing", func(t *testing.T) {
+		for _, query := range []string{"?exclude=", "?exclude=,", "?exclude=%20", "?exclude=nosuchfield"} {
+			n := list(t, query)
+			if n["content"] != "body" || n["title"] != "note" {
+				t.Fatalf("%q trimmed something: %+v", query, n)
+			}
+		}
+	})
+
+	t.Run("whitespace around a field name is ignored", func(t *testing.T) {
+		n := list(t, "?exclude=%20content%20,%20title")
+		if _, has := n["content"]; has {
+			t.Fatalf("note %+v still carries content", n)
+		}
+		if _, has := n["title"]; has {
+			t.Fatalf("note %+v still carries title", n)
+		}
+	})
+}
+
+// The API documents exclude on a single note too, where it was ignored.
+func TestRouterGetNoteExclude(t *testing.T) {
+	_, h := newRouterServer(t)
+	note := createNote(t, h, "note", "body")
+	id := note.ID
+
+	w := do(t, h, http.MethodGet, fmt.Sprintf("%snotes/%d?exclude=content", Base, id), nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	var trimmed map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &trimmed); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if _, has := trimmed["content"]; has {
+		t.Fatalf("note %+v still carries content", trimmed)
+	}
+	if trimmed["title"] != "note" || trimmed["id"] == nil {
+		t.Fatalf("note %+v lost a field that was not excluded", trimmed)
+	}
+
+	// Without the parameter the answer is unchanged, including the ETag the
+	// concurrency control depends on.
+	plain := do(t, h, http.MethodGet, fmt.Sprintf("%snotes/%d", Base, id), nil)
+	var full map[string]any
+	if err := json.Unmarshal(plain.Body.Bytes(), &full); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if full["content"] != "body" {
+		t.Fatalf("plain note %+v lost its content", full)
+	}
+	if plain.Header().Get("ETag") == "" || plain.Header().Get("ETag") != w.Header().Get("ETag") {
+		t.Fatalf("ETag = %q and %q, want the same non-empty value", plain.Header().Get("ETag"), w.Header().Get("ETag"))
+	}
+}
+
+// exclude and pruneBefore are sent together by syncing clients: the notes that
+// survive the cutoff are full notes and must honour it, while a pruned note
+// keeps the id that is the whole point of pruning.
+func TestRouterGetNotesExcludeWithPruneBefore(t *testing.T) {
+	_, h := newRouterServer(t)
+	createNote(t, h, "note", "body")
+
+	future := time.Now().Add(time.Hour).Unix()
+	past := time.Now().Add(-time.Hour).Unix()
+
+	w := do(t, h, http.MethodGet, fmt.Sprintf("%snotes?exclude=content&pruneBefore=%d", Base, past), nil)
+	var kept []map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &kept); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(kept) != 1 {
+		t.Fatalf("notes = %+v, want one", kept)
+	}
+	if _, has := kept[0]["content"]; has {
+		t.Fatalf("surviving note %+v still carries content", kept[0])
+	}
+	if kept[0]["title"] != "note" {
+		t.Fatalf("surviving note %+v is not a full note", kept[0])
+	}
+
+	w = do(t, h, http.MethodGet, fmt.Sprintf("%snotes?exclude=id,content&pruneBefore=%d", Base, future), nil)
+	var pruned []map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &pruned); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(pruned) != 1 || pruned[0]["id"] == nil {
+		t.Fatalf("pruned note %+v lost the id that identifies it", pruned)
 	}
 }
 

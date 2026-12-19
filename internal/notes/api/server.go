@@ -56,6 +56,62 @@ type prunedNote struct {
 	ID int64 `json:"id"`
 }
 
+// parseExclude reads the `exclude` query parameter, a comma separated list of
+// note attributes to leave out of the answer.
+//
+// Empty and whitespace-only values are dropped, so `?exclude=` and
+// `?exclude=,` ask for nothing rather than for a field named "". Names that
+// are not note attributes are kept in the set and simply match nothing: the
+// API contract says which fields exist, and rejecting an unknown name would
+// break a client written against a later version of it.
+func parseExclude(raw string) map[string]struct{} {
+	if raw == "" {
+		return nil
+	}
+	exclude := make(map[string]struct{})
+	for _, field := range strings.Split(raw, ",") {
+		field = strings.TrimSpace(field)
+		if field == "" {
+			continue
+		}
+		exclude[field] = struct{}{}
+	}
+	if len(exclude) == 0 {
+		return nil
+	}
+	return exclude
+}
+
+// noteMap renders a note the way the API answers it, minus the excluded
+// fields.
+//
+// The projection is built by removal from the full note instead of by adding
+// the fields that were asked for. Any attribute the API gains is then carried
+// by both the plain and the filtered answer, where the opposite order silently
+// omits new fields from every request that sends `exclude`.
+//
+// `deletedAt` follows the `omitempty` of the struct, so a note that is not in
+// the trash answers exactly as it did when it was encoded directly.
+func noteMap(n store.Note, exclude map[string]struct{}) map[string]interface{} {
+	m := map[string]interface{}{
+		"id":       n.ID,
+		"etag":     n.Etag,
+		"readonly": n.Readonly,
+		"modified": n.Modified,
+		"title":    n.Title,
+		"category": n.Category,
+		"content":  n.Content,
+		"favorite": n.Favorite,
+	}
+	if n.DeletedAt > 0 {
+		m["deletedAt"] = n.DeletedAt
+	}
+	for field := range exclude {
+		delete(m, field)
+	}
+	return m
+}
+
 // jsonBool decodes a JSON value that may be a boolean (true/false) or an
 // integer (1/0), as Iotas sends favorite as 1|0 while the Notes API uses
 // booleans. A null value leaves Set false, meaning "do not change".
@@ -423,7 +479,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetNotes(w http.ResponseWriter, r *http.Request) {
 	category := r.URL.Query().Get("category")
-	exclude := strings.Split(r.URL.Query().Get("exclude"), ",")
+	exclude := parseExclude(r.URL.Query().Get("exclude"))
 	pruneBeforeStr := r.URL.Query().Get("pruneBefore")
 	chunkSizeStr := r.URL.Query().Get("chunkSize")
 
@@ -443,7 +499,7 @@ func (s *Server) handleGetNotes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := currentUser(r)
-	notes, err := s.store.ListNotes(user, category, exclude, limit, pruneBefore)
+	notes, err := s.store.ListNotes(user, category, limit, pruneBefore)
 	if err != nil {
 		http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
 		return
@@ -471,17 +527,14 @@ func (s *Server) handleGetNotes(w http.ResponseWriter, r *http.Request) {
 		pruned := make([]interface{}, 0, len(notes))
 		for _, n := range notes {
 			if n.Modified >= pruneBefore {
-				pruned = append(pruned, map[string]interface{}{
-					"id":       n.ID,
-					"etag":     n.Etag,
-					"modified": n.Modified,
-					"title":    n.Title,
-					"category": n.Category,
-					"content":  n.Content,
-					"favorite": n.Favorite,
-					"readonly": n.Readonly,
-				})
+				// A note that survived the pruning is a full note, so it
+				// honours exclude like any other.
+				pruned = append(pruned, noteMap(n, exclude))
 			} else {
+				// A pruned note is defined by the API as carrying its id and
+				// nothing else, which is what lets a client tell an unchanged
+				// note from a deleted one. Excluding fields from it would
+				// leave an answer with no way to identify the note at all.
 				pruned = append(pruned, &prunedNote{ID: n.ID})
 			}
 		}
@@ -492,35 +545,7 @@ func (s *Server) handleGetNotes(w http.ResponseWriter, r *http.Request) {
 
 	result := make([]map[string]interface{}, 0, len(notes))
 	for _, n := range notes {
-		if len(exclude) > 1 && exclude[0] != "" {
-			m := map[string]interface{}{
-				"id":       n.ID,
-				"etag":     n.Etag,
-				"modified": n.Modified,
-				"title":    n.Title,
-				"category": n.Category,
-				"favorite": n.Favorite,
-				"readonly": n.Readonly,
-			}
-			for _, e := range exclude {
-				e = strings.TrimSpace(e)
-				if e == "content" {
-					delete(m, "content")
-				}
-			}
-			result = append(result, m)
-		} else {
-			result = append(result, map[string]interface{}{
-				"id":       n.ID,
-				"etag":     n.Etag,
-				"modified": n.Modified,
-				"title":    n.Title,
-				"category": n.Category,
-				"content":  n.Content,
-				"favorite": n.Favorite,
-				"readonly": n.Readonly,
-			})
-		}
+		result = append(result, noteMap(n, exclude))
 	}
 
 	if chunkSize > 0 && len(result) > chunkSize {
@@ -572,6 +597,12 @@ func (s *Server) handleGetNote(w http.ResponseWriter, r *http.Request, id int64)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("ETag", note.Etag)
+	// The API accepts exclude on a single note too, so a client that asks for
+	// a note without its content gets that here as well as from the list.
+	if exclude := parseExclude(r.URL.Query().Get("exclude")); exclude != nil {
+		_ = json.NewEncoder(w).Encode(noteMap(*note, exclude))
+		return
+	}
 	_ = json.NewEncoder(w).Encode(note)
 }
 

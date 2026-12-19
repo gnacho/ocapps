@@ -59,7 +59,13 @@ func (s *Store) GetNote(user string, id int64) (*Note, error) {
 	return scanNote(row)
 }
 
-func (s *Store) ListNotes(user string, category string, exclude []string, limit int, pruneBefore int64) ([]Note, error) {
+// ListNotes returns a user's notes, newest and favourites first.
+//
+// It takes no exclude parameter: which fields reach the client is a property
+// of the answer, not of the query, and every column is needed to build the
+// ETag and Last-Modified headers anyway. It used to take one and ignore it,
+// which is how a filter that never ran went unnoticed.
+func (s *Store) ListNotes(user string, category string, limit int, pruneBefore int64) ([]Note, error) {
 	query := `SELECT id, etag, modified, title, category, content, favorite, deleted_at FROM notes WHERE user=? AND deleted_at=0`
 	args := []interface{}{user}
 
