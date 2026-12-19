@@ -274,3 +274,62 @@ func TestVideoPosterFailsWhenNoFrameCanBeExtracted(t *testing.T) {
 		t.Fatal("VideoPoster must fail when no frame can be extracted")
 	}
 }
+
+// transparentPNGFixture is the shape half this library turns out to be: a mark
+// on a transparent background, which is what a logo or an email signature is.
+func transparentPNGFixture(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := h / 3; y < 2*h/3; y++ {
+		for x := w / 3; x < 2*w/3; x++ {
+			img.Set(x, y, color.NRGBA{R: 220, G: 30, B: 30, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode PNG: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestGetPutsWhiteBehindTransparency(t *testing.T) {
+	srv, _ := imageServer(t, http.StatusOK, "image/png", transparentPNGFixture(t, 240, 240))
+	svc, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	dav := webdav.New(srv.URL, "user", "app-token")
+
+	got, err := svc.Get(context.Background(), dav, "/dav/spaces/s/firma.png", "etag-1", 60)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	f, err := os.Open(got)
+	if err != nil {
+		t.Fatalf("open thumbnail: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+	img, _, err := image.Decode(f)
+	if err != nil {
+		t.Fatalf("decode thumbnail: %v", err)
+	}
+
+	// The corner is transparent in the source. JPEG has no alpha, so whatever
+	// sits behind it is what the gallery shows: on transparent black it is a
+	// black square, which is the bug this covers.
+	r, g, b, _ := img.At(2, 2).RGBA()
+	const near = 0xF000 // JPEG is lossy, white does not come back exact
+	if r < near || g < near || b < near {
+		t.Fatalf("transparent corner = rgb(%d,%d,%d), want white: a transparent "+
+			"image must not be composited onto black", r>>8, g>>8, b>>8)
+	}
+
+	// And the picture itself is still there: filling the canvas must not paint
+	// over the content.
+	cx, cy := img.Bounds().Dx()/2, img.Bounds().Dy()/2
+	mr, mg, mb, _ := img.At(cx, cy).RGBA()
+	if mr>>8 < 150 || mg>>8 > 110 || mb>>8 > 110 {
+		t.Fatalf("centre of the mark = rgb(%d,%d,%d), want the red block", mr>>8, mg>>8, mb>>8)
+	}
+}

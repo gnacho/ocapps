@@ -231,7 +231,11 @@ func TestCacheKeyVersion(t *testing.T) {
 	if key == cacheKey("/b.jpg", "e1", 400) || key == cacheKey("/a.jpg", "e2", 400) || key == cacheKey("/a.jpg", "e1", 200) {
 		t.Error("the key must depend on the href, the etag and the size")
 	}
-	if cacheVersion != "v2" {
+	// Deliberately pinned to a literal: a change to how a thumbnail is produced
+	// has to be paired with a bump here, and failing this test is the reminder.
+	// v3 fills the canvas with white, so the v2 entries (transparency on black)
+	// must not be served.
+	if cacheVersion != "v3" {
 		t.Errorf("cacheVersion = %q: bumping it is what invalidates the old thumbnails", cacheVersion)
 	}
 	if len(key) != 44 { // sha1 hex + ".jpg"
