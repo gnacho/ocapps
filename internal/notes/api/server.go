@@ -634,6 +634,11 @@ func (s *Server) handleDeleteNote(w http.ResponseWriter, r *http.Request, id int
 		return
 	}
 
+	// Poda la papelera al meter algo en ella. Si el barrido viviera solo en
+	// GET /notes/trash, a quien nunca abre la papelera no se le aplicaría la
+	// retención y las notas borradas se quedarían con sus adjuntos para siempre.
+	s.purgeExpiredTrash()
+
 	// The note is in the trash, not gone: its attachments stay attached until
 	// the note is purged for good.
 	w.WriteHeader(http.StatusOK)
