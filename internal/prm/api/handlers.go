@@ -402,3 +402,34 @@ func intQuery(raw string, def int64) int64 {
 	}
 	return v
 }
+
+// handleGetSettings returns the per-user module settings. A user who has
+// configured nothing gets the zero value and a 200: not having set anything is
+// a state, not a 404.
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	user, err := s.userScope(r)
+	if err != nil {
+		httpx.ErrorStatus(w, r, err)
+		return
+	}
+	out, err := s.store.Settings(user)
+	s.respond(w, r, http.StatusOK, out, err)
+}
+
+// handleSetSettings replaces the per-user settings. It is a replacement rather
+// than a patch, so an absent field clears that setting: sending an empty
+// ntfy_topic is how a user turns reminder delivery off.
+func (s *Server) handleSetSettings(w http.ResponseWriter, r *http.Request) {
+	user, err := s.userScope(r)
+	if err != nil {
+		httpx.ErrorStatus(w, r, err)
+		return
+	}
+	var in store.Settings
+	if err := decode(r, &in); err != nil {
+		httpx.ErrorStatus(w, r, err)
+		return
+	}
+	out, err := s.store.SetSettings(user, in)
+	s.respond(w, r, http.StatusOK, out, err)
+}
