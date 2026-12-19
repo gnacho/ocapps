@@ -733,7 +733,7 @@ func (s *Server) highlights(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) calendar(w http.ResponseWriter, r *http.Request) {
-	years, err := s.st.Calendar(r.Context(), OwnerFrom(r.Context()))
+	years, err := s.st.Calendar(r.Context(), OwnerFrom(r.Context()), time.Now().Location())
 	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return

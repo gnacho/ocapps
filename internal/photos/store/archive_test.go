@@ -36,7 +36,7 @@ func TestArchiveCalendarPHash(t *testing.T) {
 	}
 
 	// --- calendar with months ---
-	years, err := st.Calendar(ctx, owner)
+	years, err := st.Calendar(ctx, owner, time.UTC)
 	if err != nil || len(years) != 2 {
 		t.Fatalf("calendar: %+v %v", years, err)
 	}
