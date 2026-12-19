@@ -75,6 +75,25 @@ func (s *Store) SetUserLanguage(userID int64, language string) error {
 	return err
 }
 
+// UserLanguage reads the stored language preference of a user (auto|es|en).
+//
+// A focused query and not GetUser: the push notifications of the refresher
+// need this for every user with new articles, on every refresh pass, and they
+// have no business loading a password hash to word a sentence. A user who no
+// longer exists reads as "auto", because the caller's job is to deliver a
+// notification and not to audit the user table (issue #138).
+func (s *Store) UserLanguage(userID int64) (string, error) {
+	var lang string
+	err := s.db.QueryRow(`SELECT language FROM users WHERE id = ?`, userID).Scan(&lang)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "auto", nil
+	}
+	if err != nil {
+		return "auto", err
+	}
+	return lang, nil
+}
+
 // BootstrapUser creates the first admin user if the table is empty.
 // It returns true if it was created.
 func (s *Store) BootstrapUser(username, passwordHash string) (bool, error) {

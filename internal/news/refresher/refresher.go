@@ -16,6 +16,7 @@ import (
 	"github.com/gnacho/ocapps/internal/common/cred"
 	"github.com/gnacho/ocapps/internal/common/notify"
 	"github.com/gnacho/ocapps/internal/news/feed"
+	"github.com/gnacho/ocapps/internal/news/i18n"
 	"github.com/gnacho/ocapps/internal/news/store"
 )
 
@@ -147,11 +148,22 @@ func (r *Refresher) notifyNewItems(ctx context.Context, f *store.Feed, inserted 
 	if topic == "" {
 		return
 	}
-	noun := "article"
-	if inserted > 1 {
-		noun = "articles"
+	// The notification is worded in the user's language, not the server's
+	// (issue #138). There is no request here and therefore no
+	// Accept-Language, so the only source is the stored preference; "auto"
+	// resolves to English, which is what Negotiate does with an empty header.
+	lang := i18n.EN
+	if stored, err := r.store.UserLanguage(f.UserID); err != nil {
+		r.log.Warn("could not read the language of the user, notifying in English",
+			"user", f.UserID, "err", err)
+	} else {
+		lang = i18n.Negotiate(stored, "")
 	}
-	title := fmt.Sprintf("%d new %s in %s", inserted, noun, f.Title)
+	key := "push_new_articles"
+	if inserted == 1 {
+		key = "push_new_article"
+	}
+	title := fmt.Sprintf(i18n.T(lang, key), inserted, f.Title)
 	msg := ""
 	if len(items) > 0 {
 		msg = items[0].Title

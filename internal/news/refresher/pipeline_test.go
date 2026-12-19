@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"strings"
+
 	"github.com/gnacho/ocapps/internal/common/notify"
 	"github.com/gnacho/ocapps/internal/news/store"
 )
@@ -339,5 +341,48 @@ func TestScheduleNextSurvivesAFailedUpdate(t *testing.T) {
 
 	if _, err := st.GetFeed(uid, missing.ID); err == nil {
 		t.Fatal("the test needs a missing feed")
+	}
+}
+
+// Issue #138: the notification was built in English on an instance whose users
+// read the app in Spanish. There is no request behind a refresh pass, so the
+// language can only come from what the user stored.
+func TestNotifyNewItemsSpeaksTheLanguageOfTheUser(t *testing.T) {
+	st, f, r, srv := notifierEnv(t, "global-topic", http.StatusOK)
+	if err := st.SetUserLanguage(f.UserID, "es"); err != nil {
+		t.Fatal(err)
+	}
+
+	r.notifyNewItems(context.Background(), f, 1, []store.NewItem{{Title: "primer artículo"}})
+	post, _ := srv.last()
+	if post["title"] != "1 artículo nuevo en My feed" {
+		t.Errorf("title = %q, want the Spanish singular", post["title"])
+	}
+
+	r.notifyNewItems(context.Background(), f, 3, []store.NewItem{{Title: "otro"}})
+	post, _ = srv.last()
+	if post["title"] != "3 artículos nuevos en My feed" {
+		t.Errorf("title = %q, want the Spanish plural", post["title"])
+	}
+
+	// The feed title is the publisher's and is not translated: it is data, not
+	// a message, and a feed called "My feed" stays called that.
+	if !strings.Contains(post["title"], "My feed") {
+		t.Errorf("title = %q, the feed title must survive verbatim", post["title"])
+	}
+}
+
+func TestNotifyNewItemsStaysEnglishForEverybodyElse(t *testing.T) {
+	st, f, r, srv := notifierEnv(t, "global-topic", http.StatusOK)
+	// "auto" is the default and means the user never chose. Off-request there
+	// is no Accept-Language to fall through to, so it has to read as English
+	// rather than as an empty or half-built sentence.
+	if err := st.SetUserLanguage(f.UserID, "auto"); err != nil {
+		t.Fatal(err)
+	}
+	r.notifyNewItems(context.Background(), f, 2, []store.NewItem{{Title: "a"}})
+	post, _ := srv.last()
+	if post["title"] != "2 new articles in My feed" {
+		t.Errorf("title = %q, want the English plural", post["title"])
 	}
 }

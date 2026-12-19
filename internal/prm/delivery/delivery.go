@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gnacho/ocapps/internal/common/i18n"
 	"github.com/gnacho/ocapps/internal/prm/store"
 )
 
@@ -23,7 +24,7 @@ type Reader interface {
 	DueReminders(until time.Time, limit int) ([]store.DueReminder, error)
 	MarkReminderFired(d store.DueReminder, firedAt time.Time) (*int64, error)
 	AdvanceReminder(d store.DueReminder, now time.Time) (*int64, error)
-	NotifyTopic(user string) (string, error)
+	NotifyTarget(user string) (topic, language string, err error)
 }
 
 // Notifier publishes one message. Satisfied by common/notify.Notifier.
@@ -126,7 +127,7 @@ func (e *Engine) Tick(ctx context.Context) (int, error) {
 			continue
 		}
 
-		topic, err := e.st.NotifyTopic(d.User)
+		topic, language, err := e.st.NotifyTarget(d.User)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -140,7 +141,17 @@ func (e *Engine) Tick(ctx context.Context) (int, error) {
 			continue
 		}
 
-		title, message := Payload(d, at)
+		// There is no request here and so no Accept-Language: the language is
+		// whatever the user stored when they configured delivery, and "auto"
+		// resolves to English (issue #138).
+		//
+		// Swapping these two arguments is an equivalent mutant today, because
+		// the only storable values are auto|es|en and Negotiate reads all
+		// three the same way in either slot. It is still written this way
+		// round: the stored value is a preference and not a header, and the
+		// day something like "es-ES" reaches this line, the header slot would
+		// silently accept it while the preference slot refuses it.
+		title, message := Payload(d, at, i18n.Negotiate(language, ""))
 		if err := e.ntfy.Notify(ctx, topic, title, message); err != nil {
 			// Left due as well: the next tick is the retry, so there is no
 			// queue to keep and nothing to lose on a restart.
@@ -182,10 +193,41 @@ func (e *Engine) deliveryTime(nextAt int64) time.Time {
 // behalf, so there is no honest way to put "Ada Lovelace" in here. The label is
 // whatever the user typed, which is why the client should make it a sentence
 // rather than a category.
-func Payload(d store.DueReminder, at time.Time) (title, message string) {
+func Payload(d store.DueReminder, at time.Time, lang i18n.Lang) (title, message string) {
 	label := strings.TrimSpace(d.Label)
 	if label == "" {
-		label = "Reminder"
+		label = fallbackLabel[lang]
+		if label == "" {
+			label = fallbackLabel[i18n.EN]
+		}
 	}
-	return label, fmt.Sprintf("Due today, %s", at.Format("2 January 2006"))
+	body := dueToday[lang]
+	if body == "" {
+		body = dueToday[i18n.EN]
+	}
+	return label, fmt.Sprintf(body, i18n.Date(lang, at))
 }
+
+// The whole user-facing vocabulary of this module, which is two sentences.
+//
+// Deliberately not a package of its own: news keeps a catalog because it has
+// dozens of API error messages, and prm has these. If prm ever translates its
+// API errors too, this is what moves into prm/i18n - resolving *which*
+// language already lives in common/i18n, which is the part that must not be
+// decided twice.
+//
+// The date is interpolated through i18n.Date rather than time.Format because Go
+// renders month names in English only, so a translated sentence around a
+// time.Format date reads "Vence hoy, 19 December 2026".
+var (
+	dueToday = map[i18n.Lang]string{
+		i18n.EN: "Due today, %s",
+		i18n.ES: "Vence hoy, %s",
+	}
+	// Used when the reminder has no label. Rare: the API requires one, so this
+	// covers a row written before that validation existed.
+	fallbackLabel = map[i18n.Lang]string{
+		i18n.EN: "Reminder",
+		i18n.ES: "Recordatorio",
+	}
+)
