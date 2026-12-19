@@ -264,7 +264,7 @@ func TestTrashLifecycle(t *testing.T) {
 	}
 
 	// Out of the list, the search and the single-note read.
-	if live, err := s.ListNotes("user-a", "", nil, 0, 0); err != nil || len(live) != 0 {
+	if live, err := s.ListNotes("user-a", "", 0, 0); err != nil || len(live) != 0 {
 		t.Fatalf("live notes = %d (%v), want none", len(live), err)
 	}
 	if hits, err := s.SearchNotes("user-a", "Trash", 10); err != nil || len(hits) != 0 {
@@ -349,7 +349,7 @@ func TestTrashPurgeByTrashAndExpiry(t *testing.T) {
 	if len(ids) != 3 {
 		t.Fatalf("PurgeTrash ids = %v, want the three notes", ids)
 	}
-	if live, err := s.ListNotes("user-a", "", nil, 0, 0); err != nil || len(live) != 0 {
+	if live, err := s.ListNotes("user-a", "", 0, 0); err != nil || len(live) != 0 {
 		t.Fatalf("live notes = %d (%v), want none", len(live), err)
 	}
 

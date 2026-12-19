@@ -42,7 +42,7 @@ func TestNotesIsolatedPerUser(t *testing.T) {
 		t.Fatalf("CreateNote: %v", err)
 	}
 
-	alice, err := s.ListNotes("user-a", "", nil, 0, 0)
+	alice, err := s.ListNotes("user-a", "", 0, 0)
 	if err != nil {
 		t.Fatalf("ListNotes alice: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestNotesIsolatedPerUser(t *testing.T) {
 		t.Fatalf("alice sees %d notes, want 1", len(alice))
 	}
 
-	bob, err := s.ListNotes("user-b", "", nil, 0, 0)
+	bob, err := s.ListNotes("user-b", "", 0, 0)
 	if err != nil {
 		t.Fatalf("ListNotes bob: %v", err)
 	}

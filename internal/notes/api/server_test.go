@@ -541,3 +541,40 @@ func TestCapabilitiesFallbackWhenCoreFails(t *testing.T) {
 		t.Fatalf("the fallback must not include core: %s", w.Body.String())
 	}
 }
+
+// noteMap is the single place that decides which fields an answer carries, so
+// the contract is pinned here rather than only through the router.
+func TestNoteMapProjection(t *testing.T) {
+	note := store.Note{
+		ID: 7, Etag: "e", Readonly: true, Modified: 42,
+		Title: "t", Category: "c", Content: "body", Favorite: true,
+	}
+
+	full := noteMap(note, nil)
+	want := []string{"id", "etag", "readonly", "modified", "title", "category", "content", "favorite"}
+	for _, field := range want {
+		if _, has := full[field]; !has {
+			t.Fatalf("full note %+v is missing %q", full, field)
+		}
+	}
+	if len(full) != len(want) {
+		t.Fatalf("full note %+v carries fields beyond the API contract", full)
+	}
+	// A note outside the trash answers exactly as the struct did, where
+	// deletedAt is omitempty.
+	if _, has := full["deletedAt"]; has {
+		t.Fatalf("a live note %+v reports a deletion date", full)
+	}
+
+	deleted := note
+	deleted.DeletedAt = 99
+	if got := noteMap(deleted, nil)["deletedAt"]; got != int64(99) {
+		t.Fatalf("deletedAt = %v, want 99", got)
+	}
+
+	// Excluding every field is allowed by the API and leaves an empty object:
+	// the alternative is second-guessing a request the contract permits.
+	if got := noteMap(note, parseExclude(strings.Join(want, ","))); len(got) != 0 {
+		t.Fatalf("note = %+v, want nothing left", got)
+	}
+}
