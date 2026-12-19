@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/gnacho/ocapps/internal/common/cred"
+	"github.com/gnacho/ocapps/internal/common/notify"
 	"github.com/gnacho/ocapps/internal/news/feed"
-	"github.com/gnacho/ocapps/internal/news/notify"
 	"github.com/gnacho/ocapps/internal/news/store"
 )
 

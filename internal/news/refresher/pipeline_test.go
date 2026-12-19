@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gnacho/ocapps/internal/news/notify"
+	"github.com/gnacho/ocapps/internal/common/notify"
 	"github.com/gnacho/ocapps/internal/news/store"
 )
 
