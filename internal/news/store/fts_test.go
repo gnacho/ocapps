@@ -1,7 +1,10 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -249,5 +252,126 @@ func TestBackfillFTSResumesAfterInterruption(t *testing.T) {
 	res, err := st.SearchItems(ItemFilter{UserID: uid, Type: 3, GetRead: true}, "articulo", 100)
 	if err != nil || len(res) != 30 {
 		t.Fatalf("search after resuming: err=%v hits=%d, want 30", err, len(res))
+	}
+}
+
+// TestFTSIndexIsContentless guards the shape of the index (#118). A plain
+// standalone FTS5 table keeps a verbatim copy of everything it indexes, which
+// measured 88.3 MB on the production library against 6.9 MB for this shape,
+// for the same results. The guard matters because the shape can only be
+// changed by a migration that rebuilds the whole index, so an accidental
+// revert would silently double the database again.
+func TestFTSIndexIsContentless(t *testing.T) {
+	st, uid := newTestStore(t)
+	var ddl string
+	if err := st.db.QueryRow(
+		`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'items_fts'`).Scan(&ddl); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"content = ''", "contentless_delete = 1", "detail = none"} {
+		if !strings.Contains(ddl, want) {
+			t.Errorf("the index DDL is missing %q, so it stores a copy of the text: %s", want, ddl)
+		}
+	}
+
+	_, _ = st.CreateFeed(uid, "https://c.example/f", nil, "c", "", "", []NewItem{
+		{GUID: "a", GUIDHash: "ha", Title: "Camión rojo", URL: "https://c.example/a", Body: "<p>hola</p>"},
+	})
+
+	// Searching still works, which is the whole point of giving up the copy.
+	res, err := st.SearchItems(ItemFilter{UserID: uid, Type: 3, GetRead: true}, "camion", 10)
+	if err != nil || len(res) != 1 {
+		t.Fatalf("search on the contentless index: err=%v hits=%d", err, len(res))
+	}
+
+	// And the trade-off, asserted rather than assumed: the text is not in the
+	// index, so snippet() and highlight() cannot be used and an excerpt has to
+	// come from items.body.
+	var title sql.NullString
+	if err := st.db.QueryRow(`SELECT title FROM items_fts WHERE rowid = ?`, res[0].ID).Scan(&title); err != nil {
+		t.Fatalf("reading a column back: %v", err)
+	}
+	if title.Valid && title.String != "" {
+		t.Errorf("the index returned the stored title %q: it is keeping a copy after all", title.String)
+	}
+}
+
+// TestMigration021RebuildsAnExistingHeavyIndex covers the instance that
+// already applied 020 (production did), where 021 has to drop a populated
+// index and leave a working empty one for the backfill to refill.
+func TestMigration021RebuildsAnExistingHeavyIndex(t *testing.T) {
+	st, uid := newTestStore(t)
+	_, _ = st.CreateFeed(uid, "https://m.example/f", nil, "m", "", "", []NewItem{
+		{GUID: "a", GUIDHash: "ha", Title: "Camión", URL: "https://m.example/a", Body: "<p>hola</p>"},
+		{GUID: "b", GUIDHash: "hb", Title: "Álava", URL: "https://m.example/b", Body: "<p>adios</p>"},
+	})
+
+	// Put the database back in the state 020 left behind: the heavy shape,
+	// populated, with its trigger.
+	for _, q := range []string{
+		`DROP TRIGGER items_fts_delete`,
+		`DROP TABLE items_fts`,
+		`CREATE VIRTUAL TABLE items_fts USING fts5(title, body_text, url, tokenize = 'unicode61 remove_diacritics 2')`,
+		`CREATE TRIGGER items_fts_delete AFTER DELETE ON items BEGIN DELETE FROM items_fts WHERE rowid = old.id; END`,
+		`INSERT INTO items_fts(rowid, title, body_text, url) SELECT id, title, '', url FROM items`,
+	} {
+		if _, err := st.db.Exec(q); err != nil {
+			t.Fatalf("%s -> %v", q, err)
+		}
+	}
+	var before int
+	if err := st.db.QueryRow(`SELECT count(*) FROM items_fts`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if before != 2 {
+		t.Fatalf("the simulated 020 index has %d rows, want 2", before)
+	}
+
+	sqlBytes, err := os.ReadFile("migrations/021_items_fts_contentless.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(string(sqlBytes)); err != nil {
+		t.Fatalf("applying 021 over a populated 020 index: %v", err)
+	}
+
+	// Empty, cheap shaped, and the trigger is back (dropping the table alone
+	// would leave a trigger pointing at nothing).
+	var rows int
+	if err := st.db.QueryRow(`SELECT count(*) FROM items_fts`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Errorf("after 021 the index has %d rows, want it empty for the backfill", rows)
+	}
+	var trg int
+	if err := st.db.QueryRow(
+		`SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'items_fts_delete'`).Scan(&trg); err != nil {
+		t.Fatal(err)
+	}
+	if trg != 1 {
+		t.Error("021 left the database without the delete trigger")
+	}
+
+	// The backfill refills it and search works again.
+	n, err := st.BackfillFTS(nil)
+	if err != nil || n != 2 {
+		t.Fatalf("refill after 021: n=%d err=%v", n, err)
+	}
+	res, err := st.SearchItems(ItemFilter{UserID: uid, Type: 3, GetRead: true}, "alava", 10)
+	if err != nil || len(res) != 1 {
+		t.Fatalf("search after the rebuild: err=%v hits=%d", err, len(res))
+	}
+
+	// Retention still prunes the index through the recreated trigger.
+	if _, err := st.db.Exec(`DELETE FROM items WHERE id = ?`, res[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := st.db.QueryRow(`SELECT count(*) FROM items_fts WHERE items_fts MATCH '"alava"*'`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Errorf("the recreated trigger did not prune the index: %d rows still match", left)
 	}
 }
