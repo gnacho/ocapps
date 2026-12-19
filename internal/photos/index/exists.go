@@ -30,3 +30,10 @@ func FolderExists(ctx context.Context, c *webdav.Client, webdavURL, root string)
 	}
 	return true, nil
 }
+
+// ScanPrefix is the path prefix every asset of a space gets when the scan
+// walks it with this root. It is exported so that the caller that retires the
+// leftovers of a previous root derives the prefixes from the same function the
+// scan uses; two independent implementations of this string would differ
+// exactly once, in production.
+func ScanPrefix(webdavURL, root string) string { return scanPrefix(webdavURL, root) }

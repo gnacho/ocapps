@@ -233,6 +233,23 @@ func (s *scheduler) scanOne(ctx context.Context, owner string) {
 			continue
 		}
 		s.log.Info("space scanned", "owner", owner, "space", d.Name, "duration", time.Since(started).Round(time.Second))
+		// Leftovers of a previous root. The scan of a space only soft-deletes
+		// inside the prefix it walked, so everything indexed under an earlier
+		// root stays alive forever: never walked, never marked as gone, still
+		// listed in the gallery. Now that the owner can change the root from
+		// the app (issue #37) that would be a rubbish factory - on
+		// drive.domatix.cloud the equivalent was 11.472 rows and 186 MB of
+		// thumbnails, cleared with hand-written SQL against production.
+		//
+		// Only after a space finished without error, and scoped to that space,
+		// so a partial pass cannot retire rows it simply did not reach.
+		if n, err := s.st.SoftDeleteOutsideRoot(ctx, owner,
+			index.ScanPrefix(space.WebDAVURL, ""), index.ScanPrefix(space.WebDAVURL, root)); err != nil {
+			s.log.Error("scan: leftovers of a previous root not retired", "owner", owner, "space", d.Name, "err", err)
+		} else if n > 0 {
+			s.log.Info("scan: rows outside the scan root retired", "owner", owner, "space", d.Name, "root", root, "removed", n)
+			s.publishIndexChange(owner)
+		}
 	}
 	// A space the owner lost access to is never walked, so its rows would stay
 	// alive forever (issue #70). It is pruned only when every selected space

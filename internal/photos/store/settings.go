@@ -138,3 +138,70 @@ func (s *Store) ScanRootFor(ctx context.Context, owner, deploymentDefault string
 	}
 	return deploymentDefault, nil
 }
+
+// SoftDeleteOutsideRoot retires the rows of a space that sit outside the
+// folder currently being scanned. It is what makes changing the scan root a
+// reversible operation instead of a way to accumulate rubbish forever.
+//
+// The scan of a space only ever soft-deletes inside the prefix it walked, and
+// that is correct while the root is fixed. The moment the root moves, every
+// asset indexed under the previous one becomes unreachable: never walked
+// again, so never marked as gone, so shown in a gallery pointing at files the
+// server is no longer tracking. On drive.domatix.cloud that was 11.472 rows
+// and 186 MB of thumbnails, and clearing them took hand-written SQL against
+// production.
+//
+// It is scoped to one space on purpose. Operating on everything outside the
+// scanned prefixes would also retire the rows of spaces that are deliberately
+// not scanned (OCAPPS_PHOTOS_SCAN_SPACES), which nobody asked for.
+//
+// Soft, not hard: the scan resurrects a row it sees again
+// (deleted_at = NULL), so moving the root back restores the library instead of
+// re-downloading and re-thumbnailing it.
+func (s *Store) SoftDeleteOutsideRoot(ctx context.Context, owner, spacePrefix, rootPrefix string) (int, error) {
+	if strings.TrimSpace(spacePrefix) == "" {
+		return 0, errors.New("soft-delete outside the root without a space prefix")
+	}
+	if rootPrefix == "" || !strings.HasPrefix(rootPrefix, spacePrefix) {
+		// A root prefix that does not descend from the space prefix would make
+		// every row of the space "outside the root" and wipe the whole space.
+		// Refusing is the only safe answer: the caller derived both from the
+		// same URL, so this means the caller is wrong.
+		return 0, fmt.Errorf("root prefix %q is not inside space prefix %q", rootPrefix, spacePrefix)
+	}
+	if rootPrefix == spacePrefix {
+		// Scanning the whole space: nothing in it can be outside the root.
+		// This is a shortcut and not a safeguard - the loop below reaches the
+		// same answer, as mutation testing confirmed - but it keeps the
+		// whole-space case from depending on a prefix comparison at all.
+		return 0, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, path FROM assets WHERE owner = ? AND deleted_at IS NULL`, owner)
+	if err != nil {
+		return 0, err
+	}
+	var stale []int64
+	for rows.Next() {
+		var id int64
+		var path string
+		if err := rows.Scan(&id, &path); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		if strings.HasPrefix(path, spacePrefix) && !strings.HasPrefix(path, rootPrefix) {
+			stale = append(stale, id)
+		}
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	now := time.Now().Unix()
+	for _, id := range stale {
+		if _, err := s.db.ExecContext(ctx, `UPDATE assets SET deleted_at=? WHERE id=?`, now, id); err != nil {
+			return 0, err
+		}
+	}
+	return len(stale), nil
+}

@@ -203,3 +203,71 @@ func TestScanRootForFallsBackToTheDeployment(t *testing.T) {
 		t.Errorf("whole-space root resolved to %q, want %q", got, WholeSpaceScanRoot)
 	}
 }
+
+func TestSoftDeleteOutsideRootGuards(t *testing.T) {
+	st := openStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	space := Space{ID: "p1", Name: "Personal", Type: "personal"}
+	for i, path := range []string{
+		"/dav/spaces/s$p1/Fotos/a.jpg",
+		"/dav/spaces/s$p1/Camera/b.jpg",
+		"/dav/spaces/s$p1/gestion/c.jpg",
+	} {
+		if _, _, err := st.UpsertInSpace(ctx, "alice", path, string(rune('a'+i)), path, "image", now, 100, space); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A root prefix that does not descend from the space prefix would make
+	// every row "outside the root" and wipe the space. It has to be refused,
+	// not executed: the caller derives both from one URL, so this can only
+	// mean the caller is wrong.
+	if _, err := st.SoftDeleteOutsideRoot(ctx, "alice", "/dav/spaces/s$p1/", "/dav/spaces/OTHER/Fotos/"); err == nil {
+		t.Error("a root outside the space must be refused, it would retire the whole space")
+	}
+	if _, err := st.SoftDeleteOutsideRoot(ctx, "alice", "", "/dav/spaces/s$p1/Fotos/"); err == nil {
+		t.Error("an empty space prefix must be refused")
+	}
+	if _, err := st.SoftDeleteOutsideRoot(ctx, "alice", "/dav/spaces/s$p1/", ""); err == nil {
+		t.Error("an empty root prefix must be refused")
+	}
+	// None of the refusals may have touched anything.
+	rows, err := st.AssetsPage(ctx, "alice", 1<<62-1, 1<<62-1, 10, false, false, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("live assets = %d after three refusals, want 3", len(rows))
+	}
+
+	// Whole space: nothing can be outside it.
+	if n, err := st.SoftDeleteOutsideRoot(ctx, "alice", "/dav/spaces/s$p1/", "/dav/spaces/s$p1/"); err != nil || n != 0 {
+		t.Errorf("whole-space root retired %d rows (%v), want none", n, err)
+	}
+
+	// The real job: with the root at Camera, the other two folders go.
+	n, err := st.SoftDeleteOutsideRoot(ctx, "alice", "/dav/spaces/s$p1/", "/dav/spaces/s$p1/Camera/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Errorf("retired %d rows, want 2 (Fotos and gestion)", n)
+	}
+	rows, _ = st.AssetsPage(ctx, "alice", 1<<62-1, 1<<62-1, 10, false, false, "", "")
+	if len(rows) != 1 || !strings.HasSuffix(rows[0].Path, "/Camera/b.jpg") {
+		t.Errorf("live assets = %+v, want only the one under Camera", rows)
+	}
+
+	// Another owner's rows are not touched, even with identical paths.
+	if _, _, err := st.UpsertInSpace(ctx, "bob", "/dav/spaces/s$p1/Fotos/a.jpg", "a", "/dav/spaces/s$p1/Fotos/a.jpg", "image", now, 100, space); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SoftDeleteOutsideRoot(ctx, "alice", "/dav/spaces/s$p1/", "/dav/spaces/s$p1/Camera/"); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ = st.AssetsPage(ctx, "bob", 1<<62-1, 1<<62-1, 10, false, false, "", "")
+	if len(rows) != 1 {
+		t.Errorf("bob has %d live assets, want 1: a purge is per owner", len(rows))
+	}
+}

@@ -173,3 +173,69 @@ func TestNoRowMeansTheDeploymentRoot(t *testing.T) {
 		t.Errorf("resolved %q, want the deployment root %q", got, "Camera")
 	}
 }
+
+// TestChangingTheRootRetiresTheOldLibrary is the consequence of letting the
+// owner move the root: without this, every change leaves the previous folder
+// indexed forever, listed in a gallery that points at files nobody is tracking
+// any more. The real instance ended up with 11.472 such rows.
+func TestChangingTheRootRetiresTheOldLibrary(t *testing.T) {
+	srv := fakeTwoFolderOpenCloud(t)
+	m := newSpacesModule(t, srv, config.PhotosConfig{ScanRoot: "Fotos"})
+	ctx := context.Background()
+	m.reg.Touch(ctx, &auth.User{ID: "user-1"}, auth.Credential{Bearer: "tok"})
+
+	live := func() []string {
+		rows, err := m.st.AssetsPage(ctx, "user-1", 1<<62-1, 1<<62-1, 50, false, false, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, a := range rows {
+			names = append(names, a.Filename)
+		}
+		return names
+	}
+
+	m.sched.scanOne(ctx, "user-1")
+	if got := live(); len(got) != 1 || got[0] != "in-fotos.jpg" {
+		t.Fatalf("after the first scan: %v, want in-fotos.jpg", got)
+	}
+
+	if _, err := m.st.SetScanRoot(ctx, "user-1", "Camera"); err != nil {
+		t.Fatal(err)
+	}
+	m.sched.scanOne(ctx, "user-1")
+	if got := live(); len(got) != 1 || got[0] != "in-camera.jpg" {
+		t.Fatalf("after moving the root: %v, want only in-camera.jpg - the old folder is still listed", got)
+	}
+
+	// Soft, so moving back restores the library instead of re-downloading and
+	// re-thumbnailing it.
+	if _, err := m.st.SetScanRoot(ctx, "user-1", "Fotos"); err != nil {
+		t.Fatal(err)
+	}
+	m.sched.scanOne(ctx, "user-1")
+	if got := live(); len(got) != 1 || got[0] != "in-fotos.jpg" {
+		t.Fatalf("after moving the root back: %v, want in-fotos.jpg resurrected", got)
+	}
+}
+
+// TestWholeSpaceRootRetiresNothing: with "/" every asset of the space is
+// inside the root, so the retirement pass must be a no-op rather than a
+// wipe. This is the case where an off-by-one in the prefix comparison would
+// delete an entire library.
+func TestWholeSpaceRootRetiresNothing(t *testing.T) {
+	srv := fakeTwoFolderOpenCloud(t)
+	m := newSpacesModule(t, srv, config.PhotosConfig{ScanRoot: "/"})
+	ctx := context.Background()
+	m.reg.Touch(ctx, &auth.User{ID: "user-1"}, auth.Credential{Bearer: "tok"})
+
+	m.sched.scanOne(ctx, "user-1")
+	rows, err := m.st.AssetsPage(ctx, "user-1", 1<<62-1, 1<<62-1, 50, false, false, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("live assets = %d, want both files kept", len(rows))
+	}
+}
