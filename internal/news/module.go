@@ -160,6 +160,30 @@ func New(cfg *config.Config, log *slog.Logger, gv *commonauth.GraphValidator) (*
 		"db", filepath.Join(dataDir, dbFileName), "api", api.Base,
 		"interval", cfg.News.FeedInterval, "max_gap", cfg.News.MaxGap,
 		"retention", cfg.News.Retention().String())
+
+	// FTS backfill (#95): index the items that predate the FTS table. It runs
+	// in the background so it does not block the module startup, and it is a
+	// no-op when the index is already filled (idempotent). The store uses a
+	// single connection (MaxOpenConns=1), so BackfillFTS commits in small
+	// chunks that release the connection between them.
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Error("FTS backfill: panic recovered", "panic", r)
+			}
+		}()
+		n, err := st.BackfillFTS(func(indexed int64) {
+			log.Info("FTS backfill", "indexed", indexed)
+		})
+		if err != nil {
+			log.Error("FTS backfill failed", "err", err)
+			return
+		}
+		if n > 0 {
+			log.Info("FTS backfill done", "items", n)
+		}
+	}()
+
 	return m, nil
 }
 
