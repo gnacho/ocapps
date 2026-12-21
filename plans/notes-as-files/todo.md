@@ -87,13 +87,15 @@ updated: "2026-12-21"
 
 ### Deferred (not blocking, normal follow-up)
 
-- Manual round-trip with Iotas, ocnotes-android and the web extension
-  against the migrated CT 4125: the curl-based API v1.4 validation is
-  complete and thorough, but opening the actual client apps needs the user.
-  Noted on `gnacho/ocapps#145`'s closing comment.
 - Dropping the old SQLite content/category/favorite columns outright: out of
   scope for this phase by design (Phase 2's Excludes), revisit once the
   migration has run in production for a reasonable period.
+
+### Follow-up confirmed
+
+- [x] Manual round-trip with Iotas, ocnotes-android and the web extension
+      against the migrated CT 4125: confirmed by the user 2026-12-21, all
+      three read and write notes correctly.
 
 ## Changelog
 

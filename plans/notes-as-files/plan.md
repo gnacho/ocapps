@@ -92,8 +92,8 @@ users, 7 notes on CT 4125 today) are migrated and validated end to end.
       index, consistent with `etag`/`modified` read live from WebDAV.
 - [x] The Notes API v1.4 JSON contract is byte-for-byte unchanged for every
       existing endpoint exercised by Iotas, ocnotes-android and the web
-      extension (verified by curl against real data; Iotas/Android/extension
-      manual round-trip deferred to normal use, see Phase 2 Notes).
+      extension (verified by curl against real data, and confirmed manually
+      by the user against all three real clients).
 - [x] The real production notes of the 2 real users are migrated with zero
       data loss (title, content, category, favorite, id, trash state all
       preserved) - verified via API and a JOIN against the legacy table.
@@ -138,11 +138,9 @@ users, 7 notes on CT 4125 today) are migrated and validated end to end.
 - [x] Phase 2's migration applied for real on CT 4125, both real users'
       notes confirmed as files in their own OpenCloud space
       (`notes_index` 7 rows, PROPFIND confirmed).
-- [ ] E2E validated against Iotas, ocnotes-android and the web extension
-      against the deployed CT 4125 - **deferred to normal use** (user
-      decision 2026-12-21): the curl-based API v1.4 validation is complete,
-      this manual step is a non-blocking follow-up, not tracked as open work
-      here.
+- [x] E2E validated against Iotas, ocnotes-android and the web extension
+      against the deployed CT 4125 - confirmed by the user 2026-12-21: all
+      three read and write notes correctly against the migrated backend.
 - [x] Rollback verified with a real round-trip (binary+notes.db swap), not
       only documented - both directions (back and forward) confirmed live.
 - [x] `gnacho/ocapps#145` closed (comment with `v0.1.29`/`b67b96729194`);
