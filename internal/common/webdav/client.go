@@ -463,3 +463,70 @@ func (c *Client) GetSmall(ctx context.Context, href string) (data []byte, found 
 	}
 	return data, true, nil
 }
+
+// Mkcol creates the collection at href. An already-existing collection (405,
+// the standard WebDAV response for MKCOL on an existing resource) is treated
+// as success: callers use this to ensure a folder exists, not to assert it did
+// not.
+func (c *Client) Mkcol(ctx context.Context, href string) error {
+	req, err := http.NewRequestWithContext(ctx, "MKCOL", c.FileURL(href), nil)
+	if err != nil {
+		return err
+	}
+	c.authorize(req)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusMethodNotAllowed {
+		return nil
+	}
+	return statusErr("mkcol", href, resp.Status, resp.StatusCode)
+}
+
+// Delete removes href. A missing resource (404) is success (idempotent delete).
+func (c *Client) Delete(ctx context.Context, href string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.FileURL(href), nil)
+	if err != nil {
+		return err
+	}
+	c.authorize(req)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	if resp.StatusCode >= 300 {
+		return statusErr("delete", href, resp.Status, resp.StatusCode)
+	}
+	return nil
+}
+
+// Move renames/moves a resource from one href to another. It always overwrites
+// the destination: the only caller (a note rename/recategorize) always wants
+// to replace.
+func (c *Client) Move(ctx context.Context, from, to string) error {
+	req, err := http.NewRequestWithContext(ctx, "MOVE", c.FileURL(from), nil)
+	if err != nil {
+		return err
+	}
+	c.authorize(req)
+	req.Header.Set("Destination", c.FileURL(to))
+	req.Header.Set("Overwrite", "T")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("%w: %s", ErrNotFound, from)
+	}
+	return statusErr("move", from, resp.Status, resp.StatusCode)
+}

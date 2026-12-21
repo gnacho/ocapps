@@ -419,3 +419,120 @@ func TestPropfindExcludesSelfWithEscapedNames(t *testing.T) {
 		t.Errorf("entry: %+v", entries[0])
 	}
 }
+
+func TestMkcolCreadoYExistente(t *testing.T) {
+	var methods []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		methods = append(methods, r.Method)
+		if len(methods) == 1 {
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		// second call: the collection already exists -> 405 is success
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "alice", "tok")
+	ctx := context.Background()
+	if err := c.Mkcol(ctx, "/dav/spaces/x/Notes/work"); err != nil {
+		t.Fatalf("Mkcol (create): %v", err)
+	}
+	if err := c.Mkcol(ctx, "/dav/spaces/x/Notes/work"); err != nil {
+		t.Fatalf("Mkcol (existing, 405): %v", err)
+	}
+	if methods[0] != "MKCOL" || methods[1] != "MKCOL" {
+		t.Fatalf("methods = %v, want MKCOL twice", methods)
+	}
+}
+
+func TestMkcolError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "alice", "tok")
+	err := c.Mkcol(context.Background(), "/dav/spaces/x/Notes")
+	if !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("Mkcol 403 = %v, want ErrUnauthorized", err)
+	}
+}
+
+func TestDeleteIdempotente(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		// second call: already gone -> 404 is success
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "alice", "tok")
+	ctx := context.Background()
+	if err := c.Delete(ctx, "/dav/spaces/x/Notes/todo.md"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if err := c.Delete(ctx, "/dav/spaces/x/Notes/todo.md"); err != nil {
+		t.Fatalf("Delete (404): %v", err)
+	}
+}
+
+func TestDeleteError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "alice", "tok")
+	err := c.Delete(context.Background(), "/dav/spaces/x/Notes/todo.md")
+	if !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("Delete 401 = %v, want ErrUnauthorized", err)
+	}
+}
+
+func TestMoveConDestinoYOverwrite(t *testing.T) {
+	var gotDest, gotOverwrite, gotMethod, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotDest = r.Header.Get("Destination")
+		gotOverwrite = r.Header.Get("Overwrite")
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "alice", "tok")
+	if err := c.Move(context.Background(), "/dav/spaces/x/Notes/a.md", "/dav/spaces/x/Notes/work/a.md"); err != nil {
+		t.Fatalf("Move: %v", err)
+	}
+	if gotMethod != "MOVE" {
+		t.Errorf("method = %q, want MOVE", gotMethod)
+	}
+	if gotDest != srv.URL+"/dav/spaces/x/Notes/work/a.md" {
+		t.Errorf("Destination = %q", gotDest)
+	}
+	if gotOverwrite != "T" {
+		t.Errorf("Overwrite = %q, want T", gotOverwrite)
+	}
+	if gotAuth == "" {
+		t.Error("missing Authorization")
+	}
+}
+
+func TestMoveNotFound(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "alice", "tok")
+	err := c.Move(context.Background(), "/dav/spaces/x/Notes/a.md", "/dav/spaces/x/Notes/b.md")
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Move 404 = %v, want ErrNotFound", err)
+	}
+}
