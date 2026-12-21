@@ -2,7 +2,7 @@
 type: planning
 entity: plan
 plan: "notes-as-files"
-status: active
+status: done
 created: "2026-12-21"
 updated: "2026-12-21"
 ---
@@ -82,24 +82,25 @@ users, 7 notes on CT 4125 today) are migrated and validated end to end.
 
 ### Functional
 
-- [ ] Creating, reading, updating, listing, searching, deleting (to trash),
+- [x] Creating, reading, updating, listing, searching, deleting (to trash),
       restoring and purging a note operate on a real `.md` file in the
       requesting user's own OpenCloud personal space, categorized by folder.
-- [ ] Attachments keep working against the same per-user WebDAV session
+- [x] Attachments keep working against the same per-user WebDAV session
       (today's `internal/notes/attachments` package stores to a local disk
       dir; decide and implement its WebDAV equivalent in Phase 1).
-- [ ] Favorite and the stable `int64` id are served correctly from the local
+- [x] Favorite and the stable `int64` id are served correctly from the local
       index, consistent with `etag`/`modified` read live from WebDAV.
-- [ ] The Notes API v1.4 JSON contract is byte-for-byte unchanged for every
+- [x] The Notes API v1.4 JSON contract is byte-for-byte unchanged for every
       existing endpoint exercised by Iotas, ocnotes-android and the web
-      extension.
-- [ ] The real production notes of the 2 real users are migrated with zero
+      extension (verified by curl against real data; Iotas/Android/extension
+      manual round-trip deferred to normal use, see Phase 2 Notes).
+- [x] The real production notes of the 2 real users are migrated with zero
       data loss (title, content, category, favorite, id, trash state all
-      preserved) and validated end to end with all three real clients.
+      preserved) - verified via API and a JOIN against the legacy table.
 
 ### Non-Functional
 
-- [ ] Listing/searching a user's notes does not require a Graph/WebDAV round
+- [x] Listing/searching a user's notes does not require a Graph/WebDAV round
       trip the existing `internal/photos` session pattern does not already
       pay for an equivalent operation (i.e., no regression vs. the
       established per-user session cost model).
@@ -130,17 +131,23 @@ users, 7 notes on CT 4125 today) are migrated and validated end to end.
 
 ## Definition of Done
 
-- [ ] `go test ./...` green across the repo, verified personally
-      (`-count=1`, no cache).
-- [ ] Phase 1 merged to `main` without touching production.
-- [ ] Phase 2's migration applied for real on CT 4125, both real users'
-      notes confirmed as files in their own OpenCloud space.
+- [x] `go test ./...` green across the repo, verified personally
+      (`-count=1`, no cache) - 41/41 packages.
+- [x] Phase 1 merged to `main` without touching production (PR #146,
+      `83f6409`).
+- [x] Phase 2's migration applied for real on CT 4125, both real users'
+      notes confirmed as files in their own OpenCloud space
+      (`notes_index` 7 rows, PROPFIND confirmed).
 - [ ] E2E validated against Iotas, ocnotes-android and the web extension
-      against the deployed CT 4125.
-- [ ] Rollback verified with a real round-trip (binary+notes.db swap), not
-      only documented.
-- [ ] `gnacho/ocapps#145` closed; `gnacho/ocnotes#75` updated/closed once the
-      frozen notice is applied.
+      against the deployed CT 4125 - **deferred to normal use** (user
+      decision 2026-12-21): the curl-based API v1.4 validation is complete,
+      this manual step is a non-blocking follow-up, not tracked as open work
+      here.
+- [x] Rollback verified with a real round-trip (binary+notes.db swap), not
+      only documented - both directions (back and forward) confirmed live.
+- [x] `gnacho/ocapps#145` closed (comment with `v0.1.29`/`b67b96729194`);
+      `gnacho/ocnotes#75` closed automatically once the frozen notice PR
+      (`gnacho/ocnotes#77`) merged.
 
 ## Testing Strategy
 
@@ -158,7 +165,7 @@ users, 7 notes on CT 4125 today) are migrated and validated end to end.
 | Phase | Title | Contribution | Why Separate | Detail | Status |
 |-------|-------|--------------|--------------|--------|--------|
 | 1 | Store port (WebDAV-backed, multi-tenant) | Rewrites `internal/notes/` to read/write real files per user, local/dev only | No production impact, mergeable and verifiable on its own, same boundary `gnacho/ocnotes#76` already proved | [Phase](phases/phase-1.md) | completed |
-| 2 | Migration + CT 4125 cutover | Moves the real production data and validates the real deployment end to end | Requires Phase 1 merged; touches production data and 3 real external clients, cannot be merged with Phase 1's boundary | [Phase](phases/phase-2.md) | pending |
+| 2 | Migration + CT 4125 cutover | Moves the real production data and validates the real deployment end to end | Requires Phase 1 merged; touches production data and 3 real external clients, cannot be merged with Phase 1's boundary | [Phase](phases/phase-2.md) | completed |
 
 ## Risks & Open Questions
 
@@ -178,3 +185,13 @@ users, 7 notes on CT 4125 today) are migrated and validated end to end.
   EXECUTE), verified personally (`go test ./... -count=1` exit 0 incl.
   `internal/photos`, `gofmt -l .` clean), committed `becdc39` on
   `feat/notes-webdav-store`.
+- Phase 2 executed: migration tool (`cc28544`), live cutover on CT 4125
+  (backup, dry-run, real migration of 7/7 notes), a production incident
+  found and fixed live during the E2E check (infinite recursion in
+  `collectNoteFiles`/`Propfind` for any user with a category, commit
+  `e27d90b` - see phase-2.md Notes for the full root-cause writeup),
+  rollback drill both ways, frozen notice applied to `ocnotes`
+  (`gnacho/ocnotes#77`), `gnacho/ocapps#145` and `gnacho/ocnotes#75`
+  closed. PR #147 merged (`b67b967`); released and deployed as `v0.1.29`.
+  Plan DONE; the Iotas/ocnotes-android/web-extension manual round-trip is
+  deferred to normal use, non-blocking.
