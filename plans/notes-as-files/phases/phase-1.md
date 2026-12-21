@@ -3,7 +3,7 @@ type: planning
 entity: phase
 plan: "notes-as-files"
 phase: 1
-status: pending
+status: completed
 created: "2026-12-21"
 updated: "2026-12-21"
 ---

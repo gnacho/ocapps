@@ -157,7 +157,7 @@ users, 7 notes on CT 4125 today) are migrated and validated end to end.
 
 | Phase | Title | Contribution | Why Separate | Detail | Status |
 |-------|-------|--------------|--------------|--------|--------|
-| 1 | Store port (WebDAV-backed, multi-tenant) | Rewrites `internal/notes/` to read/write real files per user, local/dev only | No production impact, mergeable and verifiable on its own, same boundary `gnacho/ocnotes#76` already proved | [Phase](phases/phase-1.md) | pending |
+| 1 | Store port (WebDAV-backed, multi-tenant) | Rewrites `internal/notes/` to read/write real files per user, local/dev only | No production impact, mergeable and verifiable on its own, same boundary `gnacho/ocnotes#76` already proved | [Phase](phases/phase-1.md) | completed |
 | 2 | Migration + CT 4125 cutover | Moves the real production data and validates the real deployment end to end | Requires Phase 1 merged; touches production data and 3 real external clients, cannot be merged with Phase 1's boundary | [Phase](phases/phase-2.md) | pending |
 
 ## Risks & Open Questions
@@ -174,3 +174,7 @@ users, 7 notes on CT 4125 today) are migrated and validated end to end.
 - Plan created, following the discovery that `gnacho/ocnotes`'s Phase 1/2
   work (issue #75) targets a backend (`ocnotes/backend`) that is frozen and
   not deployed; the real target is `ocapps` (`gnacho/ocapps#145`).
+- Phase 1 executed via `execute-work-package` (BLUEPRINT → APPROVE-WP1 →
+  EXECUTE), verified personally (`go test ./... -count=1` exit 0 incl.
+  `internal/photos`, `gofmt -l .` clean), committed `becdc39` on
+  `feat/notes-webdav-store`.
