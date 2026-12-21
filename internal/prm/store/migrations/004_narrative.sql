@@ -17,6 +17,13 @@
 -- contact with one person, and the recall features count it per contact. Giving
 -- it participants would make "you have not talked to X in five months" answer
 -- for encounters I was not part of.
+--
+-- SUPERSEDED BY 007 (#144). The paragraph above is kept because it is what the
+-- schema did for six migrations, but it was wrong about the table: the thing it
+-- guards against is an event that happened to *other people*, which is what the
+-- life events below are for. My own lunch with two friends is my contact with
+-- both of them, and filing it under one of them made the recall feature wrong
+-- in the other direction. See 007_activity_participants.sql.
 
 -- Life events: one row, N participants.
 --
