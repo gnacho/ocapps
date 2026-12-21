@@ -47,6 +47,7 @@ type notesModule struct {
 	log     *slog.Logger
 	db      *sql.DB
 	server  *api.Server
+	reg     *registry
 }
 
 // New builds the notes module with injected dependencies (SPEC §4.5):
@@ -82,7 +83,9 @@ func New(cfg *config.Config, logger *slog.Logger, validator *auth.GraphValidator
 		return nil, err
 	}
 
-	st, err := store.Open(db, dbPath, cfg.Notes.Owner)
+	reg := newRegistry(cfg.OpenCloudURL, m.log)
+
+	st, err := store.Open(db, dbPath, cfg.Notes.Owner, reg)
 	if err != nil {
 		return fail(fmt.Errorf("notes: %w", err))
 	}
@@ -92,13 +95,14 @@ func New(cfg *config.Config, logger *slog.Logger, validator *auth.GraphValidator
 		return fail(fmt.Errorf("notes: image proxy: %w", err))
 	}
 
-	atts, err := attachments.New(dataDir, m.log)
+	atts, err := attachments.New(m.log)
 	if err != nil {
 		return fail(fmt.Errorf("notes: attachments: %w", err))
 	}
 
 	m.db = db
-	m.server = api.NewServer(api.Base, cfg.OpenCloudURL, st, validator, images, atts)
+	m.reg = reg
+	m.server = api.NewServer(api.Base, cfg.OpenCloudURL, st, validator, images, atts, reg)
 	return m, nil
 }
 
@@ -120,10 +124,25 @@ func (m *notesModule) Register(mux *http.ServeMux) {
 	mux.Handle(ocsUserPath, h)
 }
 
-// Run has no background tasks in notes: it blocks until cancellation.
+// Run purges idle Bearer sessions on a ticker (the only periodic task notes
+// has) and blocks until cancellation.
 func (m *notesModule) Run(ctx context.Context) error {
-	<-ctx.Done()
-	return nil
+	if m.reg == nil {
+		<-ctx.Done()
+		return nil
+	}
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if n := m.reg.purge(time.Now()); n > 0 {
+				m.log.Info("Bearer sessions purged for inactivity (>24h)", "n", n)
+			}
+		}
+	}
 }
 
 // Healthy pings the module database (SPEC §4.5).

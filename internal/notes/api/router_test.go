@@ -63,7 +63,7 @@ func newRouterServer(t *testing.T) (*Server, http.Handler) {
 	if err != nil {
 		t.Fatalf("imgproxy.New: %v", err)
 	}
-	atts, err := attachments.New(dataDir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	atts, err := attachments.New(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("attachments.New: %v", err)
 	}

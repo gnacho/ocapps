@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,26 +15,73 @@ import (
 
 	"github.com/gnacho/ocapps/internal/common/auth"
 	commonstore "github.com/gnacho/ocapps/internal/common/store"
+	"github.com/gnacho/ocapps/internal/common/webdav"
 	"github.com/gnacho/ocapps/internal/notes/store"
+	"github.com/gnacho/ocapps/internal/notes/webdavtest"
 )
 
-// newTestServer builds a Server on a temporary store. The validator, image
-// proxy and attachment store are nil because the handlers under test only use
-// the note store.
+// testProvider is a minimal SessionProvider backed by the in-memory fake: it
+// builds a fresh Basic client per owner and resolves the personal space through
+// ListDrives, exactly like the real registry.
+type testProvider struct {
+	baseURL string
+}
+
+func newTestProvider(baseURL string) *testProvider {
+	return &testProvider{baseURL: baseURL}
+}
+
+func (p *testProvider) Touch(context.Context, *auth.User, auth.Credential) {}
+
+func (p *testProvider) DavFor(_ context.Context, owner string) *webdav.Client {
+	return webdav.New(p.baseURL, owner, "test-token")
+}
+
+func (p *testProvider) PersonalSpace(ctx context.Context, owner string) (string, error) {
+	drives, err := p.DavFor(ctx, owner).ListDrives(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, d := range drives {
+		if d.DriveType == "personal" {
+			return d.WebDAVURL, nil
+		}
+	}
+	return "", errors.New("no personal space available")
+}
+
+// authHeader is the Authorization header value the test client sends for an
+// owner.
+func authHeader(owner string) string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(owner+":test-token"))
+}
+
+// newTestServer builds a Server on a temporary store backed by the fake. The
+// validator, image proxy and attachment store are nil because the handlers
+// under test only use the note store.
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
+	s, _ := newTestServerWithFake(t)
+	return s
+}
+
+func newTestServerWithFake(t *testing.T) (*Server, *webdavtest.Server) {
+	t.Helper()
+	fake := webdavtest.New()
+	t.Cleanup(fake.Close)
 	path := filepath.Join(t.TempDir(), "notes.db")
 	db, err := commonstore.Open(path)
 	if err != nil {
 		t.Fatalf("common store.Open: %v", err)
 	}
-	s, err := store.Open(db, path, "")
+	prov := newTestProvider(fake.URL)
+	s, err := store.Open(db, path, "", prov)
 	if err != nil {
 		_ = db.Close()
 		t.Fatalf("store.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	return NewServer(Base, "", s, nil, nil, nil)
+	return NewServer(Base, "", s, nil, nil, nil, prov), fake
 }
 
 // authedRequest builds a request whose context carries the authenticated user,
@@ -121,7 +170,9 @@ func TestUpdateNoteFavorite(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			note, err := s.store.CreateNote("user-a", "title", "content", "", 1)
+			// A distinct title per case: the title determines the file path, so
+			// two notes with the same title are the same file.
+			note, err := s.store.CreateNote(context.Background(), "user-a", "title-"+tc.name, "content", "")
 			if err != nil {
 				t.Fatalf("CreateNote: %v", err)
 			}
@@ -149,7 +200,7 @@ func TestUpdateNoteFavorite(t *testing.T) {
 func TestUpdateNoteIfMatchMismatch(t *testing.T) {
 	s := newTestServer(t)
 
-	note, err := s.store.CreateNote("user-a", "title", "content", "", 1)
+	note, err := s.store.CreateNote(context.Background(), "user-a", "title", "content", "")
 	if err != nil {
 		t.Fatalf("CreateNote: %v", err)
 	}
@@ -163,7 +214,7 @@ func TestUpdateNoteIfMatchMismatch(t *testing.T) {
 		t.Fatalf("status = %d, want 412", w.Code)
 	}
 
-	got, err := s.store.GetNote("user-a", note.ID)
+	got, err := s.store.GetNote(context.Background(), "user-a", note.ID)
 	if err != nil {
 		t.Fatalf("GetNote: %v", err)
 	}
@@ -175,7 +226,7 @@ func TestUpdateNoteIfMatchMismatch(t *testing.T) {
 func TestReadonlyPresent(t *testing.T) {
 	s := newTestServer(t)
 
-	note, err := s.store.CreateNote("user-a", "title", "content", "", 1)
+	note, err := s.store.CreateNote(context.Background(), "user-a", "title", "content", "")
 	if err != nil {
 		t.Fatalf("CreateNote: %v", err)
 	}
@@ -211,14 +262,17 @@ func TestReadonlyPresent(t *testing.T) {
 }
 
 func TestPruneBeforeReturnsStubs(t *testing.T) {
-	s := newTestServer(t)
+	s, fake := newTestServerWithFake(t)
+	ctx := context.Background()
 
-	if _, err := s.store.CreateNote("user-a", "old", "old body", "", 100); err != nil {
+	if _, err := s.store.CreateNote(ctx, "user-a", "old", "old body", ""); err != nil {
 		t.Fatalf("CreateNote old: %v", err)
 	}
-	if _, err := s.store.CreateNote("user-a", "new", "new body", "", 200); err != nil {
+	if _, err := s.store.CreateNote(ctx, "user-a", "new", "new body", ""); err != nil {
 		t.Fatalf("CreateNote new: %v", err)
 	}
+	fake.SetModified(authHeader("user-a"), "Notes/old.md", time.Unix(100, 0))
+	fake.SetModified(authHeader("user-a"), "Notes/new.md", time.Unix(200, 0))
 
 	req := authedRequest(http.MethodGet, "/notes?pruneBefore=150", nil)
 	w := httptest.NewRecorder()
@@ -284,14 +338,17 @@ func newTestServerWithGraph(t *testing.T) *Server {
 	if err != nil {
 		t.Fatalf("common store.Open: %v", err)
 	}
-	s, err := store.Open(db, path, "")
+	fake := webdavtest.New()
+	t.Cleanup(fake.Close)
+	prov := newTestProvider(fake.URL)
+	s, err := store.Open(db, path, "", prov)
 	if err != nil {
 		_ = db.Close()
 		t.Fatalf("store.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	v := auth.NewGraphValidator(graph.URL, auth.MultiTenant(), nil)
-	return NewServer(Base, "", s, v, nil, nil)
+	return NewServer(Base, "", s, v, nil, nil, prov)
 }
 
 func TestUserInfoJSONWithAuth(t *testing.T) {
@@ -378,7 +435,7 @@ func TestCapabilitiesMergeCoreJSON(t *testing.T) {
 	}))
 	defer core.Close()
 
-	s := NewServer(Base, core.URL, nil, nil, nil, nil)
+	s := NewServer(Base, core.URL, nil, nil, nil, nil, nil)
 	req := httptest.NewRequest(http.MethodGet, "/ocs/v2.php/cloud/capabilities?format=json", nil)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("OCS-APIRequest", "true")
@@ -422,7 +479,7 @@ func TestCapabilitiesMergeCoreXML(t *testing.T) {
 	}))
 	defer core.Close()
 
-	s := NewServer(Base, core.URL, nil, nil, nil, nil)
+	s := NewServer(Base, core.URL, nil, nil, nil, nil, nil)
 	req := httptest.NewRequest(http.MethodGet, "/ocs/v2.php/cloud/capabilities", nil)
 	w := httptest.NewRecorder()
 	s.handleCapabilities(w, req)
@@ -458,7 +515,7 @@ func TestCapabilitiesMergeCoreFromPublicEndpoint(t *testing.T) {
 	}))
 	defer core.Close()
 
-	s := NewServer(Base, core.URL, nil, nil, nil, nil)
+	s := NewServer(Base, core.URL, nil, nil, nil, nil, nil)
 	req := httptest.NewRequest(http.MethodGet, "/ocs/v2.php/cloud/capabilities?format=json", nil)
 	req.Header.Set("Accept", "application/json")
 	w := httptest.NewRecorder()
@@ -502,7 +559,7 @@ func TestCapabilitiesMergeCoreXMLFromPublicEndpoint(t *testing.T) {
 	}))
 	defer core.Close()
 
-	s := NewServer(Base, core.URL, nil, nil, nil, nil)
+	s := NewServer(Base, core.URL, nil, nil, nil, nil, nil)
 	req := httptest.NewRequest(http.MethodGet, "/ocs/v2.php/cloud/capabilities", nil)
 	w := httptest.NewRecorder()
 	s.handleCapabilities(w, req)
@@ -522,7 +579,7 @@ func TestCapabilitiesFallbackWhenCoreFails(t *testing.T) {
 	}))
 	defer core.Close()
 
-	s := NewServer(Base, core.URL, nil, nil, nil, nil)
+	s := NewServer(Base, core.URL, nil, nil, nil, nil, nil)
 	req := httptest.NewRequest(http.MethodGet, "/ocs/v2.php/cloud/capabilities?format=json", nil)
 	w := httptest.NewRecorder()
 	s.handleCapabilities(w, req)

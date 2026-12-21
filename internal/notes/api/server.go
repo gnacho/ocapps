@@ -24,6 +24,7 @@ import (
 	"github.com/gnacho/ocapps/internal/common/auth"
 	"github.com/gnacho/ocapps/internal/common/httpx"
 	"github.com/gnacho/ocapps/internal/common/imgproxy"
+	"github.com/gnacho/ocapps/internal/common/webdav"
 	"github.com/gnacho/ocapps/internal/notes/attachments"
 	"github.com/gnacho/ocapps/internal/notes/store"
 )
@@ -135,6 +136,16 @@ func (b *jsonBool) UnmarshalJSON(data []byte) error {
 	return fmt.Errorf("invalid favorite value %s", string(data))
 }
 
+// SessionProvider connects the API with the in-memory session registry of the
+// module (mirroring internal/photos/api). The api package defines its own
+// minimal interface to avoid importing package notes.
+type SessionProvider interface {
+	// Touch registers the owner activity with the credential of the request.
+	Touch(ctx context.Context, u *auth.User, cred auth.Credential)
+	// DavFor returns the DAV client of the owner session (nil if there is none).
+	DavFor(ctx context.Context, owner string) *webdav.Client
+}
+
 type Server struct {
 	base        string
 	coreURL     string
@@ -142,13 +153,15 @@ type Server struct {
 	validator   *auth.GraphValidator
 	images      *imgproxy.Proxy
 	attachments *attachments.Store
+	provider    SessionProvider
 }
 
 // NewServer builds the notes API server. coreURL is the root of the OpenCloud
 // server (OCAPPS_OPENCLOUD_URL); it is used to merge the real core capabilities
 // into the OCS response so modern clients can read the server version. When it
 // is empty the capabilities handler falls back to the notes-only response.
-func NewServer(base, coreURL string, s *store.Store, v *auth.GraphValidator, images *imgproxy.Proxy, attachments *attachments.Store) *Server {
+// provider supplies the per-user WebDAV session for notes and attachments.
+func NewServer(base, coreURL string, s *store.Store, v *auth.GraphValidator, images *imgproxy.Proxy, attachments *attachments.Store, provider SessionProvider) *Server {
 	return &Server{
 		base:        base,
 		coreURL:     strings.TrimRight(coreURL, "/"),
@@ -156,6 +169,7 @@ func NewServer(base, coreURL string, s *store.Store, v *auth.GraphValidator, ima
 		validator:   v,
 		images:      images,
 		attachments: attachments,
+		provider:    provider,
 	}
 }
 
@@ -232,6 +246,11 @@ func (s *Server) shadowUser(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if u := auth.FromContext(r.Context()); u != nil {
 			r = r.WithContext(context.WithValue(r.Context(), noteKeyType{}, u))
+			if s.provider != nil {
+				if cred, ok := credential(r); ok {
+					s.provider.Touch(r.Context(), u, cred)
+				}
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -280,7 +299,8 @@ func (s *Server) handleAttachment(w http.ResponseWriter, r *http.Request, idStr 
 	}
 
 	user := currentUser(r)
-	if _, err := s.store.GetNote(user, id); err != nil {
+	note, err := s.store.GetNote(r.Context(), user, id)
+	if err != nil {
 		if err == sql.ErrNoRows {
 			w.Header().Set(APIVersionsHeader, AllowedAPIVersions)
 			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
@@ -295,17 +315,41 @@ func (s *Server) handleAttachment(w http.ResponseWriter, r *http.Request, idStr 
 		return
 	}
 
+	dav, notesRoot, err := s.attachmentContext(r)
+	if err != nil {
+		http.Error(w, `{"error":"unavailable"}`, http.StatusServiceUnavailable)
+		return
+	}
+
 	switch r.Method {
 	case http.MethodPost:
-		s.handleAttachmentUpload(w, r, id)
+		s.handleAttachmentUpload(w, r, id, dav, notesRoot, note.Category)
 	case http.MethodGet:
-		s.handleAttachmentDownload(w, r, id)
+		s.handleAttachmentDownload(w, r, id, dav, notesRoot, note.Category)
 	default:
 		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
 	}
 }
 
-func (s *Server) handleAttachmentUpload(w http.ResponseWriter, r *http.Request, id int64) {
+// attachmentContext resolves the WebDAV client and the notes root of the
+// request's user (for attachments). It fails when there is no session.
+func (s *Server) attachmentContext(r *http.Request) (*webdav.Client, string, error) {
+	user := currentUser(r)
+	if s.provider == nil {
+		return nil, "", errors.New("no session provider")
+	}
+	dav := s.provider.DavFor(r.Context(), user)
+	if dav == nil {
+		return nil, "", errors.New("no active session")
+	}
+	notesRoot, err := s.store.NotesRoot(r.Context(), user)
+	if err != nil {
+		return nil, "", err
+	}
+	return dav, notesRoot, nil
+}
+
+func (s *Server) handleAttachmentUpload(w http.ResponseWriter, r *http.Request, id int64, dav *webdav.Client, notesRoot, category string) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
 
 	err := r.ParseMultipartForm(1 << 20)
@@ -327,7 +371,7 @@ func (s *Server) handleAttachmentUpload(w http.ResponseWriter, r *http.Request, 
 	}
 	defer func() { _ = file.Close() }()
 
-	apiPath, err := s.attachments.Save(id, header.Filename, file)
+	apiPath, err := s.attachments.Save(r.Context(), dav, notesRoot, category, id, header.Filename, file)
 	if err != nil {
 		if err == attachments.ErrTooLarge {
 			http.Error(w, `{"error":"attachment too large"}`, http.StatusRequestEntityTooLarge)
@@ -341,14 +385,14 @@ func (s *Server) handleAttachmentUpload(w http.ResponseWriter, r *http.Request, 
 	_ = json.NewEncoder(w).Encode(map[string]any{"filename": apiPath})
 }
 
-func (s *Server) handleAttachmentDownload(w http.ResponseWriter, r *http.Request, id int64) {
+func (s *Server) handleAttachmentDownload(w http.ResponseWriter, r *http.Request, id int64, dav *webdav.Client, notesRoot, category string) {
 	path := r.URL.Query().Get("path")
 	if path == "" {
 		http.Error(w, `{"error":"missing path"}`, http.StatusNotFound)
 		return
 	}
 
-	rc, size, ct, err := s.attachments.Open(id, path)
+	rc, size, ct, err := s.attachments.Open(r.Context(), dav, notesRoot, category, id, path)
 	if err != nil {
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 		return
@@ -499,7 +543,7 @@ func (s *Server) handleGetNotes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := currentUser(r)
-	notes, err := s.store.ListNotes(user, category, limit, pruneBefore)
+	notes, err := s.store.ListNotes(r.Context(), user, category, limit, pruneBefore)
 	if err != nil {
 		http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
 		return
@@ -571,9 +615,8 @@ func (s *Server) handleCreateNote(w http.ResponseWriter, r *http.Request) {
 	if input.Title == "" {
 		input.Title = "New note"
 	}
-	now := time.Now().Unix()
 	user := currentUser(r)
-	note, err := s.store.CreateNote(user, input.Title, input.Content, input.Category, now)
+	note, err := s.store.CreateNote(r.Context(), user, input.Title, input.Content, input.Category)
 	if err != nil {
 		http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
 		return
@@ -585,7 +628,7 @@ func (s *Server) handleCreateNote(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetNote(w http.ResponseWriter, r *http.Request, id int64) {
 	user := currentUser(r)
-	note, err := s.store.GetNote(user, id)
+	note, err := s.store.GetNote(r.Context(), user, id)
 	if err == sql.ErrNoRows {
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 		return
@@ -608,7 +651,7 @@ func (s *Server) handleGetNote(w http.ResponseWriter, r *http.Request, id int64)
 
 func (s *Server) handleUpdateNote(w http.ResponseWriter, r *http.Request, id int64) {
 	user := currentUser(r)
-	note, err := s.store.GetNote(user, id)
+	note, err := s.store.GetNote(r.Context(), user, id)
 	if err == sql.ErrNoRows {
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 		return
@@ -642,8 +685,7 @@ func (s *Server) handleUpdateNote(w http.ResponseWriter, r *http.Request, id int
 		favorite = &input.Favorite.Value
 	}
 
-	now := time.Now().Unix()
-	updated, err := s.store.UpdateNote(user, id, input.Title, input.Content, input.Category, favorite, now)
+	updated, err := s.store.UpdateNote(r.Context(), user, id, input.Title, input.Content, input.Category, favorite)
 	if err != nil {
 		http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
 		return
@@ -655,7 +697,7 @@ func (s *Server) handleUpdateNote(w http.ResponseWriter, r *http.Request, id int
 
 func (s *Server) handleDeleteNote(w http.ResponseWriter, r *http.Request, id int64) {
 	user := currentUser(r)
-	err := s.store.DeleteNote(user, id)
+	err := s.store.DeleteNote(r.Context(), user, id)
 	if err == sql.ErrNoRows {
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 		return
@@ -668,7 +710,7 @@ func (s *Server) handleDeleteNote(w http.ResponseWriter, r *http.Request, id int
 	// Poda la papelera al meter algo en ella. Si el barrido viviera solo en
 	// GET /notes/trash, a quien nunca abre la papelera no se le aplicaría la
 	// retención y las notas borradas se quedarían con sus adjuntos para siempre.
-	s.purgeExpiredTrash()
+	s.purgeExpiredTrash(r.Context(), user)
 
 	// The note is in the trash, not gone: its attachments stay attached until
 	// the note is purged for good.
@@ -684,8 +726,8 @@ func (s *Server) handleTrash(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	switch r.Method {
 	case http.MethodGet:
-		s.purgeExpiredTrash()
-		notes, err := s.store.ListTrash(user)
+		s.purgeExpiredTrash(r.Context(), user)
+		notes, err := s.store.ListTrash(r.Context(), user)
 		if err != nil {
 			http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
 			return
@@ -707,12 +749,10 @@ func (s *Server) handleTrash(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(result)
 	case http.MethodDelete:
-		ids, err := s.store.PurgeTrash(user)
-		if err != nil {
+		if _, err := s.store.PurgeTrash(r.Context(), user); err != nil {
 			http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
 			return
 		}
-		s.deleteAttachments(ids)
 		w.WriteHeader(http.StatusOK)
 		_, _ = fmt.Fprintln(w, `{}`)
 	default:
@@ -732,7 +772,7 @@ func (s *Server) handleTrashItem(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"invalid id"}`, http.StatusBadRequest)
 		return
 	}
-	err = s.store.PurgeNote(currentUser(r), id)
+	err = s.store.PurgeNote(r.Context(), currentUser(r), id)
 	if err == sql.ErrNoRows {
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 		return
@@ -741,7 +781,6 @@ func (s *Server) handleTrashItem(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
 		return
 	}
-	s.deleteAttachments([]int64{id})
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprintln(w, `{}`)
 }
@@ -757,7 +796,7 @@ func (s *Server) handleRestoreNote(w http.ResponseWriter, r *http.Request, idStr
 		http.Error(w, `{"error":"invalid id"}`, http.StatusBadRequest)
 		return
 	}
-	err = s.store.RestoreNote(currentUser(r), id)
+	err = s.store.RestoreNote(r.Context(), currentUser(r), id)
 	if err == sql.ErrNoRows {
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 		return
@@ -770,34 +809,18 @@ func (s *Server) handleRestoreNote(w http.ResponseWriter, r *http.Request, idStr
 	_, _ = fmt.Fprintln(w, `{}`)
 }
 
-// purgeExpiredTrash removes the notes that have been in the trash for longer
-// than the retention window, with their attachments.
-func (s *Server) purgeExpiredTrash() {
+// purgeExpiredTrash removes the user's notes that have been in the trash for
+// longer than the retention window, with their attachments.
+func (s *Server) purgeExpiredTrash(ctx context.Context, user string) {
 	before := time.Now().Add(-trashRetention).Unix()
-	ids, err := s.store.PurgeExpired(before)
-	if err != nil {
+	if _, err := s.store.PurgeExpired(ctx, user, before); err != nil {
 		slog.Default().Error("purge expired trash", "err", err)
-		return
-	}
-	s.deleteAttachments(ids)
-}
-
-// deleteAttachments drops the attachments of purged notes. A failure is logged
-// and does not fail the request: the note is already gone.
-func (s *Server) deleteAttachments(ids []int64) {
-	if s.attachments == nil {
-		return
-	}
-	for _, id := range ids {
-		if err := s.attachments.DeleteNote(id); err != nil {
-			slog.Default().Error("delete note attachments", "id", id, "err", err)
-		}
 	}
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
-	settings, err := s.store.GetSettings(user)
+	settings, err := s.store.GetSettings(r.Context(), user)
 	if err != nil {
 		http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
 		return
@@ -815,7 +838,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := currentUser(r)
-	result, err := s.store.UpdateSettings(user, input)
+	result, err := s.store.UpdateSettings(r.Context(), user, input)
 	if err != nil {
 		http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
 		return
