@@ -2,11 +2,11 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 
+	"github.com/gnacho/ocapps/internal/common/httpx"
 	"github.com/gnacho/ocapps/internal/photos/store"
 )
 
@@ -79,7 +79,16 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ScanRoot *string `json:"scanRoot"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil {
+	// 4 KB rather than the module's 1 MB: the whole body is one folder path,
+	// and a path that does not fit in 4 KB is not a path. It answers 413
+	// through the same helper as the rest since #152 - it used to answer 400
+	// with "http: request body too large" pasted into the message, which is
+	// the module giving two different answers to one condition.
+	err := httpx.DecodeJSON(r, 4<<10, &body)
+	if tooLargeBody(w, err) {
+		return
+	}
+	if err != nil {
 		http.Error(w, "invalid body: "+err.Error(), http.StatusBadRequest)
 		return
 	}

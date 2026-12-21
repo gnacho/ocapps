@@ -39,7 +39,30 @@ const (
 
 // maxRequestBytes caps the multipart body: the 32 MiB file cap plus 1 MiB of
 // multipart overhead. Anything larger is rejected with 413 before parsing.
+// It covers the attachment upload ONLY - the JSON handlers are capped by
+// maxJSONBytes, which until #152 they were not capped by at all.
 const maxRequestBytes = attachments.MaxAttachmentBytes + 1<<20
+
+// maxJSONBytes caps the JSON bodies of this module. A note's content is the
+// big one, and 4 MB of it is already an unreasonable note; files belong in
+// attachments, which have their own, larger cap above.
+const maxJSONBytes = httpx.MaxBodyBytes
+
+// decodeJSON reads a capped JSON body, answering 413 itself when there is too
+// much of it and reporting that it has answered. A malformed body is left to
+// the caller: every caller answers the oversized case the same way, and none
+// of them answers the malformed case the same way as the next.
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) (handled bool) {
+	if err := httpx.DecodeJSON(r, maxJSONBytes, dst); err != nil {
+		if errors.Is(err, httpx.ErrBodyTooLarge) {
+			http.Error(w, `{"error":"body too large"}`, http.StatusRequestEntityTooLarge)
+			return true
+		}
+		http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
+		return true
+	}
+	return false
+}
 
 type noteKeyType struct{}
 
@@ -270,8 +293,7 @@ func (s *Server) handleImgSign(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		URLs []string `json:"urls"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
+	if decodeJSON(w, r, &input) {
 		return
 	}
 	if len(input.URLs) == 0 || len(input.URLs) > 32 {
@@ -607,8 +629,7 @@ func (s *Server) handleCreateNote(w http.ResponseWriter, r *http.Request) {
 		Content  string `json:"content"`
 		Category string `json:"category"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
+	if decodeJSON(w, r, &input) {
 		return
 	}
 
@@ -675,8 +696,7 @@ func (s *Server) handleUpdateNote(w http.ResponseWriter, r *http.Request, id int
 		Category *string  `json:"category"`
 		Favorite jsonBool `json:"favorite"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
+	if decodeJSON(w, r, &input) {
 		return
 	}
 
@@ -832,8 +852,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var input store.Settings
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
+	if decodeJSON(w, r, &input) {
 		return
 	}
 

@@ -275,12 +275,20 @@ func (s *Server) itemRef(r *http.Request) (string, int64, error) {
 	return user, id, nil
 }
 
-// decode reads a JSON body into dst, reporting a malformed one as 400.
+// decode reads a JSON body into dst, reporting a malformed one as 400 and one
+// over the cap as 413. The two were the same 400 until #152: a body cut at the
+// cap reaches the decoder as unfinished JSON, so "malformed JSON body" was the
+// answer to a body that was not malformed at all.
 func decode(r *http.Request, dst any) error {
-	if err := httpx.DecodeBody(r, dst); err != nil {
+	err := httpx.DecodeBody(r, dst)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, httpx.ErrBodyTooLarge):
+		return httpx.NewError(http.StatusRequestEntityTooLarge, "body_too_large", "request body too large")
+	default:
 		return httpx.NewError(http.StatusBadRequest, "invalid_body", "malformed JSON body")
 	}
-	return nil
 }
 
 // translate maps store errors onto HTTP ones. Anything else stays a 500 and is
