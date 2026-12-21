@@ -21,7 +21,6 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -274,6 +273,25 @@ func storeErr(w http.ResponseWriter, err error) {
 	http.Error(w, err.Error(), 500)
 }
 
+// maxJSONBytes caps the JSON bodies of this module, which are all small fixed
+// objects: a flag, a tag, an album name. The biggest legitimate one is the
+// assetIds list of addToAlbum, and 1 MB of it is around 100k ids - more photos
+// than any album here holds. Until #152 these bodies had no cap at all, and
+// the decoder's peak heap is about four times the body it is given.
+const maxJSONBytes = 1 << 20
+
+// tooLargeBody answers 413 and reports that it has. Only the oversized case is
+// handled here: the callers fold a malformed body into their own validation
+// message ("tag required" rather than "bad request"), which is a better answer
+// than this helper could give, so that case goes back to them untouched.
+func tooLargeBody(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, httpx.ErrBodyTooLarge) {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		return true
+	}
+	return false
+}
+
 // davFor: DAV client of the owner session, 503 if there is no session yet (the
 // user authenticated but its session is not available, an exceptional case).
 func (s *Server) davFor(w http.ResponseWriter, r *http.Request, owner string) *webdav.Client {
@@ -421,7 +439,11 @@ func (s *Server) favorite(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Favorite bool `json:"favorite"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	err := httpx.DecodeJSON(r, maxJSONBytes, &body)
+	if tooLargeBody(w, err) {
+		return
+	}
+	if err != nil {
 		http.Error(w, "bad request", 400)
 		return
 	}
@@ -439,7 +461,11 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Archived bool `json:"archived"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	err := httpx.DecodeJSON(r, maxJSONBytes, &body)
+	if tooLargeBody(w, err) {
+		return
+	}
+	if err != nil {
 		http.Error(w, "bad request", 400)
 		return
 	}
@@ -848,7 +874,11 @@ func (s *Server) addTag(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Tag string `json:"tag"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Tag) == "" {
+	err := httpx.DecodeJSON(r, maxJSONBytes, &body)
+	if tooLargeBody(w, err) {
+		return
+	}
+	if err != nil || strings.TrimSpace(body.Tag) == "" {
 		http.Error(w, "tag required", 400)
 		return
 	}
@@ -962,7 +992,11 @@ func (s *Server) createAlbum(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name string `json:"name"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Name) == "" {
+	err := httpx.DecodeJSON(r, maxJSONBytes, &body)
+	if tooLargeBody(w, err) {
+		return
+	}
+	if err != nil || strings.TrimSpace(body.Name) == "" {
 		http.Error(w, "name required", 400)
 		return
 	}
@@ -980,7 +1014,11 @@ func (s *Server) renameAlbum(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name string `json:"name"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Name) == "" {
+	err := httpx.DecodeJSON(r, maxJSONBytes, &body)
+	if tooLargeBody(w, err) {
+		return
+	}
+	if err != nil || strings.TrimSpace(body.Name) == "" {
 		http.Error(w, "name required", 400)
 		return
 	}
@@ -1029,7 +1067,11 @@ func (s *Server) addToAlbum(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		AssetIDs []int64 `json:"assetIds"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.AssetIDs) == 0 {
+	err := httpx.DecodeJSON(r, maxJSONBytes, &body)
+	if tooLargeBody(w, err) {
+		return
+	}
+	if err != nil || len(body.AssetIDs) == 0 {
 		http.Error(w, "assetIds required", 400)
 		return
 	}
