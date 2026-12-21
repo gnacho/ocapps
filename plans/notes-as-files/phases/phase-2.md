@@ -79,8 +79,7 @@ end with the 3 real clients, with a verified rollback path.
 - [x] E2E validation record (curl output: list/CREATE/UPDATE/DELETE,
       OCS capabilities, `X-Notes-API-Versions` header, PROPFIND, rollback
       drill) - session transcript, not a repo artifact. Extension/Iotas/
-      Android manual round-trip deferred to the user's normal use (noted on
-      `gnacho/ocapps#145`'s closing comment).
+      Android manual round-trip confirmed by the user 2026-12-21.
 - [x] Rollback executed once as a drill and confirmed working (both
       directions: back to pre-migration, then forward again to the fixed
       state).
@@ -101,11 +100,9 @@ end with the 3 real clients, with a verified rollback path.
       below.)
 - [x] WebDAV PROPFIND against both users' personal spaces shows their notes
       as real `.md` files under the configured `notesPath`.
-- [ ] Iotas, ocnotes-android and the web extension all read and write notes
+- [x] Iotas, ocnotes-android and the web extension all read and write notes
       correctly against the migrated CT 4125 (manual confirmation) -
-      **deferred**: the user chose to continue without waiting for this
-      (decision 2026-12-21); the API-level validation above is complete and
-      thorough, this is a normal-use follow-up, not a phase blocker.
+      confirmed by the user 2026-12-21.
 - [x] Rollback drill: swapping back the pre-migration binary+`notes.db`
       serves the pre-migration notes correctly via the Notes API.
 - [x] `gnacho/ocapps#145` closed with a comment linking the deployed
