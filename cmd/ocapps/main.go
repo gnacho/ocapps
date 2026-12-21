@@ -68,6 +68,10 @@ func run() error {
 	log := oclog.New(cfg.LogLevel)
 	slog.SetDefault(log) // the only SetDefault of the process (Q9)
 
+	if len(cfg.Notes.MigrateAuth) > 0 {
+		return runNotesMigration(cfg, log)
+	}
+
 	a := wire(cfg, log)
 
 	srv := &http.Server{
@@ -140,6 +144,29 @@ func run() error {
 		}
 		if err := c.Close(); err != nil {
 			log.Warn("module close", "module", e.name, "err", err)
+		}
+	}
+	return nil
+}
+
+// runNotesMigration runs the one-off legacy-notes migration and returns without
+// wiring or starting the HTTP server (the OCAPPS_NOTES_MIGRATE_* variables must
+// never be present in the persisted env of a normal start).
+func runNotesMigration(cfg *config.Config, log *slog.Logger) error {
+	gv := commonauth.NewGraphValidator(cfg.OpenCloudURL, commonauth.MultiTenant(), log)
+	summaries, err := notes.RunMigration(context.Background(), cfg, log, gv)
+	if err != nil {
+		return fmt.Errorf("notes migration: %w", err)
+	}
+	for _, s := range summaries {
+		log.Info("notes migration user",
+			"user_id", s.UserID, "username", s.Username,
+			"notes", len(s.Results), "dry_run", cfg.Notes.MigrateDryRun)
+		for _, r := range s.Results {
+			log.Info("notes migration note",
+				"id", r.ID, "title", r.Title, "category", r.Category,
+				"path", r.Path, "bytes", r.Bytes, "favorite", r.Favorite,
+				"deleted_at", r.DeletedAt, "applied", r.Applied)
 		}
 	}
 	return nil
