@@ -49,9 +49,16 @@ func (s *Store) Summary(b BookScope) (BookSummary, error) {
 	}
 
 	// Activities: last encounter and how many were logged.
+	//
+	// Counted per participant, not per owner (007). "You have not talked to X
+	// in five months" has to count the lunch X was at, whoever it was filed
+	// under, or it reports a silence that did not happen. The owner is among
+	// the participants by schema, so a one-person activity still counts once.
 	rows, err := s.db.Query(
-		`SELECT contact, MAX(happened_at), COUNT(*) FROM activities
-		  WHERE user = ? AND book = ? GROUP BY contact`, b.User, b.Book)
+		`SELECT p.contact, MAX(a.happened_at), COUNT(*)
+		   FROM activity_participants p
+		   JOIN activities a ON a.id = p.activity_id
+		  WHERE a.user = ? AND a.book = ? GROUP BY p.contact`, b.User, b.Book)
 	if err != nil {
 		return BookSummary{}, fmt.Errorf("prm: summary activities: %w", err)
 	}

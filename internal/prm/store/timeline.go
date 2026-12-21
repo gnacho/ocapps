@@ -49,19 +49,22 @@ type TimelinePage struct {
 // recurring property of the contact, not a point in its history, and they have
 // their own panel.
 //
-// The last two sources are reached through a child table rather than a contact
-// column, because neither belongs to one contact: a life event is shared by its
-// participants and a journal entry is about a day. `at` of those two is the
-// derived sort key of their civil date, which is why it can sit in the same
-// ordering as a real timestamp.
+// Three of the sources are reached through a child table rather than a contact
+// column, because none of them belongs to one contact: a life event is shared
+// by its participants, a journal entry is about a day, and since 007 (#144) an
+// activity names everybody who was there. `at` of the last two is the derived
+// sort key of their civil date, which is why it can sit in the same ordering as
+// a real timestamp.
 const timelineQuery = `
 	SELECT 'note' AS kind, id, created_at AS at, title, body, emotion AS meta
 	  FROM notes
 	 WHERE user = ? AND book = ? AND contact = ?
 	UNION ALL
-	SELECT 'activity' AS kind, id, happened_at AS at, summary AS title, description AS body, kind AS meta
-	  FROM activities
-	 WHERE user = ? AND book = ? AND contact = ?
+	SELECT 'activity' AS kind, a.id, a.happened_at AS at, a.summary AS title, a.description AS body, a.kind AS meta
+	  FROM activities a
+	 WHERE a.user = ? AND a.book = ?
+	   AND EXISTS (SELECT 1 FROM activity_participants p
+	                WHERE p.activity_id = a.id AND p.contact = ?)
 	UNION ALL
 	SELECT 'task_completed' AS kind, id, completed_at AS at, title, description AS body, '' AS meta
 	  FROM tasks

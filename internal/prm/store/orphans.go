@@ -24,6 +24,11 @@ type Orphan struct {
 	Pets            int    `json:"pets"`
 	LifeEvents      int    `json:"life_events"`
 	JournalMentions int    `json:"journal_mentions"`
+
+	// ActivityGuests counts being named in somebody else's activity. A
+	// contact's own encounters are in Activities; this is the lunch that was
+	// filed under another guest.
+	ActivityGuests int `json:"activity_guests"`
 }
 
 // prmTables are the tables scoped by (user, book, contact). Purging a contact
@@ -43,19 +48,47 @@ var prmTables = []string{
 	"gifts", "debts", "pets",
 }
 
-// contactRefs are the child tables that name a contact through a parent row.
-// `owner` is the parent that carries the (user, book) scope.
-var contactRefs = []struct {
+// contactRef is a child table that names a contact through a parent row, which
+// is the parent that carries the (user, book) scope.
+//
+// `into` picks the counter this table reports into. It is a function and not a
+// position in a parallel slice because that is what this used to be: adding
+// `activity_participants` to the list without adding a third counter in the
+// same order panicked with an index out of range, and nothing in the types said
+// the two lists had to agree. Now a table cannot be registered without saying
+// where it counts.
+type contactRef struct {
 	table, parent, fk string
-}{
-	{"life_event_participants", "life_events", "event_id"},
-	{"journal_entry_contacts", "journal_entries", "entry_id"},
+
+	// extra narrows the count and the purge to the rows that can be removed
+	// without taking the parent with them. Empty for tables where every row is
+	// such a row.
+	extra string
+
+	into func(*Orphan) *int
+}
+
+var contactRefs = []contactRef{
+	{table: "life_event_participants", parent: "life_events", fk: "event_id",
+		into: func(o *Orphan) *int { return &o.LifeEvents }},
+	{table: "journal_entry_contacts", parent: "journal_entries", fk: "entry_id",
+		into: func(o *Orphan) *int { return &o.JournalMentions }},
+
+	// An activity's own contact is among its participants (007), and
+	// `activities` is already counted by UID in prmTables, so counting every
+	// participant row here would count a contact's own encounters twice. What
+	// belongs to this list is the other case: being named in somebody else's
+	// activity, which is a row a purge removes while the activity stays.
+	{table: "activity_participants", parent: "activities", fk: "activity_id",
+		extra: ` AND EXISTS (SELECT 1 FROM activities a
+		                      WHERE a.id = activity_id AND a.contact <> activity_participants.contact)`,
+		into: func(o *Orphan) *int { return &o.ActivityGuests }},
 }
 
 // inBook is the predicate that scopes a child table to one address book
 // through its parent.
-func inBook(ref struct{ table, parent, fk string }) string {
-	return ` ` + ref.fk + ` IN (SELECT id FROM ` + ref.parent + ` WHERE user = ? AND book = ?)`
+func inBook(ref contactRef) string {
+	return ` ` + ref.fk + ` IN (SELECT id FROM ` + ref.parent + ` WHERE user = ? AND book = ?)` + ref.extra
 }
 
 // Contacts lists every contact UID with some PRM state in an address book.
@@ -178,11 +211,10 @@ func (s *Store) countsOf(b BookScope, contact string) (Orphan, error) {
 	// The child tables count their own rows, not their parents': what a purge
 	// removes from a life event is one participant, and the event itself only
 	// goes if that was the last one.
-	refCounters := []*int{&o.LifeEvents, &o.JournalMentions}
-	for i, ref := range contactRefs {
+	for _, ref := range contactRefs {
 		if err := s.db.QueryRow(
 			`SELECT COUNT(*) FROM `+ref.table+` WHERE contact = ? AND`+inBook(ref),
-			contact, b.User, b.Book).Scan(refCounters[i]); err != nil {
+			contact, b.User, b.Book).Scan(ref.into(&o)); err != nil {
 			return o, fmt.Errorf("prm: count %s: %w", ref.table, err)
 		}
 	}

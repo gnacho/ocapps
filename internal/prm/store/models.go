@@ -69,6 +69,12 @@ type Activity struct {
 	HappenedAt  int64  `json:"happened_at"`
 	CreatedAt   int64  `json:"created_at"`
 	UpdatedAt   int64  `json:"updated_at"`
+
+	// Participants is everybody who was there, Contact included, so a client
+	// reading one activity never has to add the owner back by hand. A lunch
+	// with two friends is one activity naming three people, not three
+	// activities that nothing afterwards says were the same lunch.
+	Participants []string `json:"participants"`
 }
 
 // Task is a per-contact to-do. CompletedAt nil means open.
