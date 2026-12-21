@@ -329,18 +329,30 @@ func (c *Client) Propfind(ctx context.Context, href string, depth int) ([]Entry,
 	// names. A folder with a space or an accent ("Diseño/") did not match, its
 	// own entry was returned as a child and the scanner queued the folder
 	// again: an endless walk of the same tree (issue #72).
+	//
+	// A collection's own entry always comes back from the server WITH a
+	// trailing slash, while the request href we build for a non-root folder
+	// never has one (SpaceFileURL does not append it). Comparing raw values
+	// therefore NEVER matched for any non-root directory and the self-entry
+	// slipped through as a "child": a caller that recurses into every
+	// subdirectory it sees (notes' collectNoteFiles) recursed into itself
+	// forever, one real network round trip per iteration, until the process
+	// hung (found live in production, Dec-2026, notes Phase 2 validation).
+	// Trimming the trailing slash on both sides before comparing fixes both
+	// root and non-root collections.
 	self := ""
 	selfEscaped := ""
 	if selfPath != nil {
-		self = selfPath.Path
-		selfEscaped = selfPath.EscapedPath()
+		self = strings.TrimRight(selfPath.Path, "/")
+		selfEscaped = strings.TrimRight(selfPath.EscapedPath(), "/")
 	}
 	for _, r := range ms.Responses {
+		href := strings.TrimRight(r.Href, "/")
 		// exclude the entry of the resource itself
-		if r.Href == self || r.Href == selfEscaped {
+		if href == self || href == selfEscaped {
 			continue
 		}
-		if unescaped, err := url.PathUnescape(r.Href); err == nil && unescaped == self {
+		if unescaped, err := url.PathUnescape(r.Href); err == nil && strings.TrimRight(unescaped, "/") == self {
 			continue
 		}
 		if len(r.PropStat) == 0 || !strings.Contains(r.PropStat[0].Status, "200") {

@@ -155,11 +155,18 @@ func (s *Server) propfind(w http.ResponseWriter, r *http.Request, spaceID string
 		}
 		paths = []string{key}
 	default: // "1" (and anything else, for robustness)
+		// A real WebDAV server (RFC 4918) returns the queried collection's own
+		// entry FIRST at Depth:1, alongside its children: callers must filter
+		// it out themselves. Keeping that self-entry here (instead of
+		// skipping it server-side, as earlier) is what let a client-side
+		// self-filtering regression slip past every test using this double
+		// (found live in production, notes Phase 2 validation, Dec-2026).
 		if key != "" {
 			if _, ok := t.entries[key]; !ok {
 				http.NotFound(w, r)
 				return
 			}
+			paths = []string{key}
 		}
 		prefix := key
 		if prefix != "" {
@@ -183,7 +190,15 @@ func (s *Server) propfind(w http.ResponseWriter, r *http.Request, spaceID string
 	b.WriteString(`<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">`)
 	for _, p := range paths {
 		e := t.entries[p]
-		b.WriteString(`<d:response><d:href>` + xmlEscape(hrefFor(spaceID, p)) + `</d:href><d:propstat><d:prop>`)
+		href := hrefFor(spaceID, p)
+		if e.isDir {
+			// A real WebDAV server always reports a collection's own href
+			// WITH a trailing slash (RFC 4918), unlike the plain file path a
+			// caller builds to request it. Replicating that mismatch here is
+			// what exposes a client-side self-entry filtering regression.
+			href += "/"
+		}
+		b.WriteString(`<d:response><d:href>` + xmlEscape(href) + `</d:href><d:propstat><d:prop>`)
 		b.WriteString(`<d:getetag>"` + e.etag + `"</d:getetag>`)
 		b.WriteString(`<d:getlastmodified>` + e.modified.UTC().Format(http.TimeFormat) + `</d:getlastmodified>`)
 		b.WriteString(`<d:getcontentlength>` + fmt.Sprintf("%d", len(e.content)) + `</d:getcontentlength>`)

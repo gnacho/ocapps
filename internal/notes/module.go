@@ -43,11 +43,13 @@ const (
 // notesModule implements common/module.Module. (The type is NOT called "module"
 // to avoid a collision with the imported common package.)
 type notesModule struct {
-	enabled bool
-	log     *slog.Logger
-	db      *sql.DB
-	server  *api.Server
-	reg     *registry
+	enabled   bool
+	log       *slog.Logger
+	db        *sql.DB
+	server    *api.Server
+	reg       *registry
+	st        *store.Store
+	validator *auth.GraphValidator
 }
 
 // New builds the notes module with injected dependencies (SPEC §4.5):
@@ -89,6 +91,8 @@ func New(cfg *config.Config, logger *slog.Logger, validator *auth.GraphValidator
 	if err != nil {
 		return fail(fmt.Errorf("notes: %w", err))
 	}
+	m.st = st
+	m.validator = validator
 
 	images, err := imgproxy.New(dataDir, m.log)
 	if err != nil {

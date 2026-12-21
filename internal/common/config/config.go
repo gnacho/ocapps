@@ -102,6 +102,14 @@ func (n NewsConfig) Retention() time.Duration {
 // NotesConfig: notes module (OCAPPS_NOTES_*).
 type NotesConfig struct {
 	Owner string // backfill of `user` in empty rows (migration 002)
+	// MigrateAuth is the operator-supplied list of raw Authorization header
+	// values (one per real user) for the one-off legacy-notes migration
+	// (OCAPPS_NOTES_MIGRATE_AUTH). When non-empty, run() runs the migration
+	// once and exits instead of serving.
+	MigrateAuth []string
+	// MigrateDryRun makes the migration report-only (write nothing),
+	// OCAPPS_NOTES_MIGRATE_DRY_RUN. Default false (apply).
+	MigrateDryRun bool
 }
 
 // AppUser: a photos user with an app-token for the periodic background scan
@@ -424,7 +432,11 @@ func Load() (*Config, error) {
 
 	// --- notes ---
 	c.Notes = NotesConfig{
-		Owner: l.get("OCAPPS_NOTES_OWNER", "OCNOTES_OWNER", ""),
+		Owner:       l.get("OCAPPS_NOTES_OWNER", "OCNOTES_OWNER", ""),
+		MigrateAuth: parseMigrateAuth(l.get("OCAPPS_NOTES_MIGRATE_AUTH", "", "")),
+	}
+	if c.Notes.MigrateDryRun, err = l.boolVar("OCAPPS_NOTES_MIGRATE_DRY_RUN", false); err != nil {
+		c.moduleErrs["notes"] = err
 	}
 
 	// --- prm (errors -> the module degrades, §3.3) ---
@@ -552,6 +564,22 @@ func parseScanSpaces(raw string) []string {
 			continue
 		}
 		seen[entry] = true
+		out = append(out, entry)
+	}
+	return out
+}
+
+// parseMigrateAuth parses OCAPPS_NOTES_MIGRATE_AUTH: a comma separated list of
+// raw Authorization header values, one per real user. Empty entries are
+// dropped; the values themselves are free-form header text validated later
+// against Graph, so no format validation happens here.
+func parseMigrateAuth(raw string) []string {
+	var out []string
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
 		out = append(out, entry)
 	}
 	return out

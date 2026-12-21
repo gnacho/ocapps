@@ -198,7 +198,14 @@ func (s *Store) collectNoteFiles(ctx context.Context, ns *noteSession, dir strin
 	for _, it := range items {
 		rel := ns.relPath(it.Href)
 		if it.IsDir {
-			if rel == "" {
+			// rel == dir is the queried folder's own entry slipping through as
+			// a child (belt-and-braces on top of the webdav client's own
+			// self-entry filtering, PROPFIND depth 1 always includes the
+			// resource itself for collections): without this, recursing into
+			// it again recurses forever, one real network round trip per
+			// iteration (found live in production during notes Phase 2
+			// validation).
+			if rel == "" || rel == dir {
 				continue
 			}
 			if isAttachmentsFolder(rel) {
