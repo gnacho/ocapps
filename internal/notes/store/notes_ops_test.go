@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 func newNote(t *testing.T, s *Store, user, title, content, category string) *Note {
@@ -171,6 +172,56 @@ func TestSearchNotes(t *testing.T) {
 	// No match is an empty result, not an error.
 	if got, err = s.SearchNotes(ctx, "user-a", "unicorn", 10); err != nil || len(got) != 0 {
 		t.Fatalf("no match = %d, %v", len(got), err)
+	}
+}
+
+// TestListNotesWithCategoriesDoesNotRecurseForever: a root listing recurses
+// into every category folder it finds. A WebDAV PROPFIND Depth:1 answers with
+// the queried folder's own entry alongside its children (RFC 4918); a client
+// that fails to filter that self-entry out recurses into the SAME folder
+// again, forever, one real network round trip per iteration - found live in
+// production during the notes Phase 2 validation (Dec-2026): a user with any
+// note inside a category never got a response from GET /notes. The deadline
+// below turns a reintroduced regression into a fast, clear test failure
+// instead of a hung `go test`.
+func TestListNotesWithCategoriesDoesNotRecurseForever(t *testing.T) {
+	s := openTestStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	newNote(t, s, "user-a", "Weekend hiking plan", "pack boots", "Personal")
+	newNote(t, s, "user-a", "Team sync", "agenda", "Work")
+	newNote(t, s, "user-a", "Uncategorized", "body", "")
+
+	got, err := s.ListNotes(ctx, "user-a", "", 0, 0)
+	if err != nil {
+		t.Fatalf("ListNotes: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("notes = %d, want 3 (one per category plus the root note)", len(got))
+	}
+	byTitle := map[string]Note{}
+	for _, n := range got {
+		byTitle[n.Title] = n
+	}
+	if byTitle["Weekend hiking plan"].Category != "Personal" {
+		t.Fatalf("category = %+v, want Personal", byTitle["Weekend hiking plan"])
+	}
+	if byTitle["Team sync"].Category != "Work" {
+		t.Fatalf("category = %+v, want Work", byTitle["Team sync"])
+	}
+	if byTitle["Uncategorized"].Category != "" {
+		t.Fatalf("category = %+v, want the root (empty)", byTitle["Uncategorized"])
+	}
+
+	// A category-scoped listing (non-recursive) must not pick up the sibling
+	// categories' notes either.
+	personal, err := s.ListNotes(ctx, "user-a", "Personal", 0, 0)
+	if err != nil {
+		t.Fatalf("ListNotes(category=Personal): %v", err)
+	}
+	if len(personal) != 1 || personal[0].Title != "Weekend hiking plan" {
+		t.Fatalf("personal = %+v, want only Weekend hiking plan", personal)
 	}
 }
 

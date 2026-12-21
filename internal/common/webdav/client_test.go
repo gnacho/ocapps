@@ -420,6 +420,43 @@ func TestPropfindExcludesSelfWithEscapedNames(t *testing.T) {
 	}
 }
 
+// TestPropfindExcludesSelfWithoutRequestTrailingSlash: SpaceFileURL never
+// appends a trailing slash to a non-root folder's URL, but the server always
+// answers a collection's own entry WITH one. Missing this made a caller that
+// recurses into every subdirectory it sees (notes' collectNoteFiles) recurse
+// into itself forever, one real network round trip per iteration: found live
+// in production during the notes Phase 2 validation (Dec-2026).
+func TestPropfindExcludesSelfWithoutRequestTrailingSlash(t *testing.T) {
+	const body = `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/dav/spaces/x/Notes/Personal/</d:href>
+    <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>
+    <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:response><d:href>/dav/spaces/x/Notes/Personal/Weekend%20hiking%20plan.md</d:href>
+    <d:propstat><d:prop><d:resourcetype/><d:getetag>"e1"</d:getetag></d:prop>
+    <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusMultiStatus)
+		_, _ = fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "alice", "tok")
+	// Request href WITHOUT a trailing slash, as ns.href(dir) builds it for any
+	// non-root folder.
+	entries, err := c.Propfind(context.Background(), "/dav/spaces/x/Notes/Personal", 1)
+	if err != nil {
+		t.Fatalf("Propfind: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("entries: got %d, want 1 (self excluded despite the trailing-slash mismatch): %+v", len(entries), entries)
+	}
+	if entries[0].IsDir {
+		t.Errorf("entry: %+v (the self-entry leaked through as a child directory)", entries[0])
+	}
+}
+
 func TestMkcolCreadoYExistente(t *testing.T) {
 	var methods []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
