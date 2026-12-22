@@ -33,6 +33,40 @@ func (s *Server) listFeeds(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, feedsResponse{feeds, starred, newest})
 }
 
+// subscribeErrorCode turns a failed fetch into the error code of the response.
+//
+// Every one of them is a 422, as the News spec requires, so this is the only
+// place a client can learn WHY - and the distinction that matters to it is
+// whether discovery could help. It can, for a page that answered 200 and is not
+// a feed; it cannot for a domain that does not resolve, and trying anyway is
+// what produced "no feeds found on that page" for a page nobody ever fetched
+// (#159).
+//
+// Anything unclassified stays `feed_unreadable`, which is what every one of
+// these used to be: a client that only knows the old code keeps working, and a
+// new error in the fetcher degrades to the old behaviour instead of to a code
+// nobody has a message for.
+func subscribeErrorCode(err error) string {
+	switch {
+	case errors.Is(err, feed.ErrAuthRequired):
+		return "feed_auth_required"
+	case errors.Is(err, feed.ErrInvalidURL):
+		return "invalid_url"
+	case errors.Is(err, feed.ErrUnreachable):
+		return "feed_unreachable"
+	case errors.Is(err, feed.ErrNotFound):
+		// Deliberately not `feed_not_found`: that code already means "no such
+		// subscription in your account" everywhere else in this file.
+		return "feed_url_not_found"
+	case errors.Is(err, feed.ErrUpstreamStatus):
+		return "feed_site_error"
+	case errors.Is(err, feed.ErrNotAFeed):
+		return "feed_not_a_feed"
+	default:
+		return "feed_unreadable"
+	}
+}
+
 // createFeed subscribes a new feed: it validates, fetches (F0: in the request
 // itself with a timeout) and persists feed+items. It accepts JSON (spec) and
 // form-urlencoded/query (news-android sends @Field form).
@@ -85,13 +119,13 @@ func (s *Server) createFeed(w http.ResponseWriter, r *http.Request) {
 
 	f, items, validators, err := s.fetcher.Fetch(r.Context(), body.URL, body.Username, body.Password, feed.Validators{})
 	if err != nil {
-		if errors.Is(err, feed.ErrAuthRequired) {
-			errorStatus(w, r, http.StatusUnprocessableEntity, "feed_auth_required")
-			return
-		}
-		// spec: 422 if the feed cannot be read
+		// spec: 422 whatever the reason, so the status is not the place to say
+		// which reason it was. The code in the body is (#159): a client that
+		// cannot tell "this page has no feed" from "this domain does not
+		// resolve" falls back to discovery for both, and tells the user there
+		// are no feeds on a page that was never fetched.
 		s.log.Warn("new feed fetch failed", "url", body.URL, "err", err)
-		errorStatus(w, r, http.StatusUnprocessableEntity, "feed_unreadable")
+		errorStatus(w, r, http.StatusUnprocessableEntity, subscribeErrorCode(err))
 		return
 	}
 	f.URL = body.URL // the subscription URL wins over the one declared in the XML

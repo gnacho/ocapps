@@ -79,6 +79,29 @@ var messages = map[string]map[Lang]string{
 		ES: "no se ha podido leer el feed",
 		EN: "could not read the feed",
 	},
+	// The four ways `feed_unreadable` used to swallow (#159). Each one says
+	// what the user can do about it, because that is the difference between
+	// them: check the address, wait, or look for the feed somewhere else.
+	"feed_unreachable": {
+		ES: "no se ha podido conectar con el sitio: comprueba la dirección o si está caído",
+		EN: "could not reach the site: check the address, or whether it is down",
+	},
+	// NOT `feed_not_found`, which is taken and means "that subscription is not
+	// in your account" - a local 404. This one is the origin answering 404 for
+	// the URL being subscribed to, and giving them the same code would be the
+	// very ambiguity this change is undoing.
+	"feed_url_not_found": {
+		ES: "esa dirección no existe en el sitio (404): comprueba la URL del feed",
+		EN: "that address does not exist on the site (404): check the feed URL",
+	},
+	"feed_site_error": {
+		ES: "el sitio ha respondido con un error: inténtalo más tarde",
+		EN: "the site answered with an error: try again later",
+	},
+	"feed_not_a_feed": {
+		ES: "la dirección responde, pero no es un feed RSS ni Atom",
+		EN: "the address answers, but it is not an RSS or Atom feed",
+	},
 	"invalid_username": {
 		ES: "nombre de usuario no válido",
 		EN: "invalid username",

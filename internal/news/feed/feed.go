@@ -47,6 +47,40 @@ var ErrAuthRequired = errors.New("the feed requires authentication")
 // ErrNotModified: the origin responded 304, the feed did not change.
 var ErrNotModified = errors.New("the feed has not changed")
 
+// The four other ways a fetch ends badly. They existed before as error text
+// only, which meant the one caller that cares - subscribing to a new feed -
+// could not tell them apart and answered "could not read the feed" to all of
+// them, including to a healthy page with no feed in it and to a domain that
+// does not resolve (#159). The subscriber then falls back to discovery, and the
+// user is told "no feeds found on that page" when there was no page at all.
+//
+// Sentinels rather than a richer error type: every consumer wants to classify,
+// none of them wants the detail, and the detail is already in the wrapped error
+// for the log.
+var (
+	// ErrInvalidURL: it is not a URL the client could even build a request
+	// from. Distinct from a URL that is well formed and wrong.
+	ErrInvalidURL = errors.New("the feed url is not valid")
+
+	// ErrUnreachable: nothing answered. DNS, connection refused, timeout, TLS.
+	// The site, not the feed, is the problem.
+	ErrUnreachable = errors.New("the site did not answer")
+
+	// ErrNotFound: the origin answered 404 or 410. The address is wrong or the
+	// feed is gone, which is the one case where re-reading the URL helps.
+	ErrNotFound = errors.New("the feed is not there")
+
+	// ErrUpstreamStatus: any other non-2xx. The site is up and refusing or
+	// failing - 429, 500, 503 - so trying later is the sensible advice, and the
+	// status itself stays in the wrapped error.
+	ErrUpstreamStatus = errors.New("the site answered with an error")
+
+	// ErrNotAFeed: it answered 200 and what came back does not parse as RSS or
+	// Atom. This is the one a discovery fallback can actually fix, and until
+	// now it was indistinguishable from the four above.
+	ErrNotAFeed = errors.New("the response is not a feed")
+)
+
 type HTTPFetcher struct {
 	Client *http.Client
 }
@@ -64,7 +98,7 @@ func NewHTTPFetcherAllowLocal(timeout time.Duration) *HTTPFetcher {
 func (h *HTTPFetcher) Fetch(ctx context.Context, url, authUser, authPass string, known Validators) (*store.Feed, []store.NewItem, Validators, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, nil, Validators{}, fmt.Errorf("invalid url: %w", err)
+		return nil, nil, Validators{}, fmt.Errorf("invalid url %q: %w: %w", url, ErrInvalidURL, err)
 	}
 	req.Header.Set("User-Agent", "ocnews/0.5 (+https://github.com/gnacho/ocnews)")
 	req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, */*")
@@ -79,7 +113,7 @@ func (h *HTTPFetcher) Fetch(ctx context.Context, url, authUser, authPass string,
 	}
 	resp, err := h.Client.Do(req)
 	if err != nil {
-		return nil, nil, Validators{}, fmt.Errorf("download feed: %w", err)
+		return nil, nil, Validators{}, fmt.Errorf("download feed: %w: %w", ErrUnreachable, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
@@ -89,8 +123,14 @@ func (h *HTTPFetcher) Fetch(ctx context.Context, url, authUser, authPass string,
 		// The feed did not change: keep the validators that produced the 304.
 		return nil, nil, known, ErrNotModified
 	}
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		// Separate from the rest because it is the only one where re-reading
+		// the address is the useful advice: the others are "the site is having
+		// a bad time, try later".
+		return nil, nil, Validators{}, fmt.Errorf("download feed: HTTP %d: %w", resp.StatusCode, ErrNotFound)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, Validators{}, fmt.Errorf("download feed: HTTP %d", resp.StatusCode)
+		return nil, nil, Validators{}, fmt.Errorf("download feed: HTTP %d: %w", resp.StatusCode, ErrUpstreamStatus)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	if err != nil {
@@ -98,7 +138,7 @@ func (h *HTTPFetcher) Fetch(ctx context.Context, url, authUser, authPass string,
 	}
 	f, items, err := Parse(body)
 	if err != nil {
-		return nil, nil, Validators{}, err
+		return nil, nil, Validators{}, fmt.Errorf("%w: %w", ErrNotAFeed, err)
 	}
 	// A 200 replaces the validators with whatever the server sent this time:
 	// empty if it stopped sending them (so they stop being sent on the next call).
