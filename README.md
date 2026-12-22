@@ -368,8 +368,9 @@ explained in `deploy/README.md`.
 
 Each tag produces static binaries for `linux/amd64` and `linux/arm64` plus a
 `checksums.txt` (`.goreleaser.yaml`). The archive contains the `ocapps` binary
-and a copy of this README. Releases are created as drafts, so they must be
-published by hand before the links work.
+and a copy of this README, and the release is published when the tag is pushed.
+Until #166 it was created as a draft and had to be published by hand, which is
+why 0.1.32 and 0.1.33 have assets but were never downloadable.
 
 ```bash
 VERSION=0.1.4

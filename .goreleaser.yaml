@@ -28,4 +28,14 @@ checksum:
   name_template: "checksums.txt"
 
 release:
-  draft: true
+  # Published, not drafted. It was a draft until #166, to leave room to write
+  # the notes before anyone could download them, and that review never
+  # happened: 0.1.32, 0.1.33 and 0.1.34 were all left unpublished, so
+  # install.sh - which resolves the version from releases/latest, and that
+  # endpoint skips drafts - handed out 0.1.31 for three releases. It did not
+  # fail, it succeeded with an old binary, which is why nobody noticed.
+  #
+  # The trade is deliberate: the generated notes go out as they are, and
+  # anything better than one line per commit has to be edited after the fact
+  # rather than before.
+  draft: false
