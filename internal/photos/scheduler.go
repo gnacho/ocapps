@@ -68,6 +68,22 @@ func newScheduler(reg *registry, st *store.Store, exifW *exif.Worker, root strin
 // waiting for their next poll. Without a hub (tests) it simply does not notify.
 func (s *scheduler) setHub(h *live.Hub) { s.hub = h }
 
+// liveCount is the size of the owner's index right now. It exists to give the
+// retirement warning a sense of scale: "11472 retired" reads very differently
+// depending on whether 14 or 14000 rows are left. Counting is one query and
+// only happens when rows were actually retired, which is rare.
+//
+// A count that fails reports -1 rather than an error: a log line must not
+// become a failure path for the scan that produced it.
+func (s *scheduler) liveCount(ctx context.Context, owner string) int64 {
+	st, err := s.st.Stats(ctx, owner)
+	if err != nil {
+		return -1
+	}
+	n, _ := st["assets"].(int64)
+	return n
+}
+
 // publishIndexChange notifies the owner that its photo index has changed.
 func (s *scheduler) publishIndexChange(owner string) {
 	if s.hub == nil {
@@ -247,7 +263,17 @@ func (s *scheduler) scanOne(ctx context.Context, owner string) {
 			index.ScanPrefix(space.WebDAVURL, ""), index.ScanPrefix(space.WebDAVURL, root)); err != nil {
 			s.log.Error("scan: leftovers of a previous root not retired", "owner", owner, "space", d.Name, "err", err)
 		} else if n > 0 {
-			s.log.Info("scan: rows outside the scan root retired", "owner", owner, "space", d.Name, "root", root, "removed", n)
+			// WARN, not INFO (#157). This is the only trace of a library going
+			// dark, and it is caused by a setting rather than by anything the
+			// user did to their files. On drive.domatix.cloud it retired
+			// 11.472 of 11.486 rows and the line scrolled past unread among
+			// the per-space INFO lines; the symptom then looked like a broken
+			// client and cost three days. `journalctl -p warning` has to find
+			// it.
+			s.log.Warn("scan: rows outside the scan root retired",
+				"owner", owner, "space", d.Name, "root", root,
+				"removed", n, "remaining", s.liveCount(ctx, owner),
+				"hint", "they come back if the scan root is widened again")
 			s.publishIndexChange(owner)
 		}
 	}
