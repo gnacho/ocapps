@@ -279,8 +279,18 @@ func (s *Server) itemRef(r *http.Request) (string, int64, error) {
 // over the cap as 413. The two were the same 400 until #152: a body cut at the
 // cap reaches the decoder as unfinished JSON, so "malformed JSON body" was the
 // answer to a body that was not malformed at all.
+//
+// It requires JSON. The tolerant DecodeBody was here until #156, inherited from
+// the ocnews port, and it decides by content rather than Content-Type: a body
+// that does not start with '{' or '[' is left for ParseForm and the decode
+// reports success. Nothing in this module calls ParseForm, so what the handler
+// got was a zero-valued input it believed had been filled in. Every collection
+// happens to require a field and answered 400 anyway, but that invariant was
+// nobody's decision - a collection that validated nothing would have stored an
+// empty row and answered 201 - and the 400 it did give named the missing field
+// rather than the body that was never read.
 func decode(r *http.Request, dst any) error {
-	err := httpx.DecodeBody(r, dst)
+	err := httpx.DecodeJSON(r, httpx.MaxBodyBytes, dst)
 	switch {
 	case err == nil:
 		return nil
