@@ -75,6 +75,12 @@ var messages = map[string]map[Lang]string{
 		ES: "tipo no válido",
 		EN: "invalid type",
 	},
+	// #161: the three states of the read filter. Naming them in the message
+	// saves the caller a trip to the docs for what is almost always a typo.
+	"invalid_read_state": {
+		ES: "estado de lectura no válido: usa unread, read o all",
+		EN: "invalid read state: use unread, read or all",
+	},
 	"feed_unreadable": {
 		ES: "no se ha podido leer el feed",
 		EN: "could not read the feed",

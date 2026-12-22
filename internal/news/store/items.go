@@ -14,6 +14,20 @@ const itemsCols = "i.id, i.guid, i.guid_hash, i.url, i.title, i.author, i.pub_da
 	"i.feed_id, i.unread, i.starred, i.last_modified, i.fingerprint, i.filtered, " +
 	"COALESCE(x.full_content, 0)"
 
+// readStateWhere is the read/unread predicate, shared by the listing and by
+// the count that mirrors it so the two cannot drift apart. Empty means "no
+// predicate": both states are wanted.
+func readStateWhere(f ItemFilter) string {
+	switch {
+	case f.OnlyRead:
+		return "i.unread = 0"
+	case !f.GetRead:
+		return "i.unread = 1"
+	default:
+		return ""
+	}
+}
+
 // buildItemQuery builds the WHERE according to the filter (type 0=feed, 1=folder,
 // 2=starred, 3=all) + getRead/offset/updatedSince, and the ORDER/LIMIT.
 func buildItemQuery(f ItemFilter, countOnly bool) (string, []any, error) {
@@ -36,8 +50,8 @@ func buildItemQuery(f ItemFilter, countOnly bool) (string, []any, error) {
 		return "", nil, fmt.Errorf("invalid type: %d", f.Type)
 	}
 
-	if !f.GetRead {
-		where = append(where, "i.unread = 1")
+	if p := readStateWhere(f); p != "" {
+		where = append(where, p)
 	}
 	if f.OffsetID > 0 {
 		where = append(where, "i.id <= ?")
@@ -144,8 +158,8 @@ func searchFilter(f ItemFilter) ([]string, []any, error) {
 	default:
 		return nil, nil, fmt.Errorf("invalid type: %d", f.Type)
 	}
-	if !f.GetRead {
-		where = append(where, "i.unread = 1")
+	if p := readStateWhere(f); p != "" {
+		where = append(where, p)
 	}
 	if !f.IncludeFiltered {
 		where = append(where, "i.filtered = 0")

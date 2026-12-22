@@ -39,7 +39,13 @@ func newestItemID(r *http.Request, w http.ResponseWriter) (int64, bool) {
 }
 
 // itemFilterFromRequest builds the common filter of /items and /items/updated.
-func itemFilterFromRequest(r *http.Request, u *store.User, updated bool) (store.ItemFilter, bool) {
+//
+// It returns the error code of the response rather than a bool: the callers
+// used to answer `invalid_type` whatever had been wrong with the request,
+// which is the same "one code for several problems" that #159 was about, and
+// adding a second rejectable parameter would have made it a lie. An empty
+// string means the filter is good.
+func itemFilterFromRequest(r *http.Request, u *store.User, updated bool) (store.ItemFilter, string) {
 	q := r.URL.Query()
 	f := store.ItemFilter{UserID: u.ID}
 
@@ -49,7 +55,7 @@ func itemFilterFromRequest(r *http.Request, u *store.User, updated bool) (store.
 		f.Type = 3
 	}
 	if f.Type < 0 || f.Type > 3 {
-		return f, false
+		return f, "invalid_type"
 	}
 	if f.Type != 2 && f.Type != 3 {
 		if v, err := parseID(q.Get("id")); err == nil {
@@ -64,7 +70,25 @@ func itemFilterFromRequest(r *http.Request, u *store.User, updated bool) (store.
 		f.BatchSize = -1         // the spec does not define batchSize in /items/updated
 		f.IncludeFiltered = true // updated also reports the filtered state
 	} else {
-		f.GetRead = boolParam(r, "getRead", true)
+		// readState is ours, not the spec's, and it exists because `getRead`
+		// is a boolean that cannot say "the read ones" (#161). When it is
+		// absent nothing changes, so every client written against the News
+		// API keeps working untouched.
+		switch q.Get("readState") {
+		case "":
+			f.GetRead = boolParam(r, "getRead", true)
+		case "unread":
+			f.GetRead = false
+		case "read":
+			f.GetRead, f.OnlyRead = true, true
+		case "all":
+			f.GetRead = true
+		default:
+			// Rejected rather than quietly treated as "all": a typo that
+			// silently returns a superset is how you end up believing the
+			// filter works.
+			return f, "invalid_read_state"
+		}
 		f.IncludeFiltered = boolParam(r, "getFiltered", false)
 		if v, err := parseID(q.Get("batchSize")); err == nil {
 			f.BatchSize = v
@@ -76,7 +100,7 @@ func itemFilterFromRequest(r *http.Request, u *store.User, updated bool) (store.
 		}
 		f.OldestFirst = boolParam(r, "oldestFirst", false)
 	}
-	return f, true
+	return f, ""
 }
 
 // annotateClusters fills clusterSize/clusterPrimaryId of the listed items
@@ -117,9 +141,9 @@ func (s *Server) annotateClusters(u *store.User, items []store.Item) {
 
 func (s *Server) listItems(w http.ResponseWriter, r *http.Request) {
 	u := user(r)
-	f, valid := itemFilterFromRequest(r, u, false)
-	if !valid {
-		errorStatus(w, r, http.StatusUnprocessableEntity, "invalid_type")
+	f, bad := itemFilterFromRequest(r, u, false)
+	if bad != "" {
+		errorStatus(w, r, http.StatusUnprocessableEntity, bad)
 		return
 	}
 	items, err := s.store.ListItems(f)
@@ -134,9 +158,9 @@ func (s *Server) listItems(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) updatedItems(w http.ResponseWriter, r *http.Request) {
 	u := user(r)
-	f, valid := itemFilterFromRequest(r, u, true)
-	if !valid {
-		errorStatus(w, r, http.StatusUnprocessableEntity, "invalid_type")
+	f, bad := itemFilterFromRequest(r, u, true)
+	if bad != "" {
+		errorStatus(w, r, http.StatusUnprocessableEntity, bad)
 		return
 	}
 	items, err := s.store.ListItems(f)
@@ -159,9 +183,9 @@ func (s *Server) searchItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := user(r)
-	f, valid := itemFilterFromRequest(r, u, false)
-	if !valid {
-		errorStatus(w, r, http.StatusUnprocessableEntity, "invalid_type")
+	f, bad := itemFilterFromRequest(r, u, false)
+	if bad != "" {
+		errorStatus(w, r, http.StatusUnprocessableEntity, bad)
 		return
 	}
 	// search: a reasonable limit (clients paginate from there)

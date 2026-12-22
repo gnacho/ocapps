@@ -123,10 +123,22 @@ type Item struct {
 // ItemFilter defines the parameters of GET /items and /items/updated.
 // Type: 0=feed, 1=folder, 2=starred, 3=all (id=0 for starred/all).
 type ItemFilter struct {
-	UserID      int64
-	Type        int
-	ID          int64
-	GetRead     bool
+	UserID int64
+	Type   int
+	ID     int64
+	// GetRead is the News spec's "include the read ones too": false returns
+	// unread items only, true returns both. Two states, which is why the
+	// third one needs its own field.
+	GetRead bool
+	// OnlyRead returns ONLY read items, which GetRead cannot express (#161).
+	// Without it there is no read view at all: "both, newest first" is the
+	// closest thing, and on an account whose feeds publish all day the unread
+	// ones fill the whole first page, so it is indistinguishable from the
+	// unread view and the archive is unreachable.
+	//
+	// It wins over GetRead when both are set, because asking for the read
+	// items is more specific than asking for all of them.
+	OnlyRead    bool
 	BatchSize   int64 // -1 = no limit
 	OffsetID    int64 // item id cursor, 0 = no cursor
 	OldestFirst bool
