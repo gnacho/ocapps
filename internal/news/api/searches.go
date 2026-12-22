@@ -76,9 +76,9 @@ func (s *Server) searchSavedItems(w http.ResponseWriter, r *http.Request) {
 		s.logError(w, r, "read saved search", err)
 		return
 	}
-	f, valid := itemFilterFromRequest(r, u, false)
-	if !valid {
-		errorStatus(w, r, http.StatusUnprocessableEntity, "invalid_type")
+	f, bad := itemFilterFromRequest(r, u, false)
+	if bad != "" {
+		errorStatus(w, r, http.StatusUnprocessableEntity, bad)
 		return
 	}
 	if f.BatchSize < 0 || f.BatchSize > 200 {
