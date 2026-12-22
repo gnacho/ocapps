@@ -7,6 +7,7 @@ the **same API contracts** as the three original services (News API v1.3,
 Notes API v1/v1.4 + OCS, and the photos API under `/ocphotos-api/`).
 
 Design spec: [`docs/SPEC.md`](docs/SPEC.md).
+JSON API reference for the `prm` module: [`docs/PRM-API.md`](docs/PRM-API.md).
 Deployment and migration from the old services:
 [`deploy/README.md`](deploy/README.md).
 
