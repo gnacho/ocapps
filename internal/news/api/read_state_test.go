@@ -186,3 +186,47 @@ func contains(ids []int64, id int64) bool {
 	}
 	return false
 }
+
+// #163: the extension sends max(ids) as the cursor when the order is oldest
+// first and min(ids) when it is newest first, then appends what comes back
+// without deduplicating. With the cursor comparing the same way round for
+// both, "load more" re-appended the rows already on screen.
+func TestPagingThroughHTTPVisitsEachItemOnce(t *testing.T) {
+	e := newTestEnv(t, &fakeFetcher{})
+	if code, body := e.do(t, "POST", "/feeds", e.user, e.pass,
+		map[string]string{"url": "https://feed.example/rss"}); code != 200 {
+		t.Fatalf("create feed: %d %s", code, body)
+	}
+
+	for _, oldestFirst := range []string{"false", "true"} {
+		t.Run("oldestFirst="+oldestFirst, func(t *testing.T) {
+			seen := map[int64]int{}
+			var cursor int64
+			for page := 0; page < 20; page++ {
+				path := fmt.Sprintf("/items?type=3&readState=all&batchSize=3&oldestFirst=%s", oldestFirst)
+				if cursor > 0 {
+					path += fmt.Sprintf("&offset=%d", cursor)
+				}
+				code, body := e.do(t, "GET", path, e.user, e.pass, nil)
+				if code != 200 {
+					t.Fatalf("HTTP %d: %s", code, body)
+				}
+				ids := itemIDs(t, body)
+				if len(ids) == 0 {
+					break
+				}
+				for _, id := range ids {
+					seen[id]++
+					if seen[id] > 1 {
+						t.Fatalf("item %d came back twice: page %d repeats what the client already has", id, page+1)
+					}
+				}
+				cursor = ids[len(ids)-1]
+			}
+			_, body := e.do(t, "GET", "/items?type=3&readState=all&batchSize=-1", e.user, e.pass, nil)
+			if want := len(itemIDs(t, body)); len(seen) != want {
+				t.Errorf("the walk saw %d items, the feed has %d", len(seen), want)
+			}
+		})
+	}
+}

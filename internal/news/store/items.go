@@ -54,7 +54,19 @@ func buildItemQuery(f ItemFilter, countOnly bool) (string, []any, error) {
 		where = append(where, p)
 	}
 	if f.OffsetID > 0 {
-		where = append(where, "i.id <= ?")
+		// The cursor has to point the same way the ORDER BY does, and it has
+		// to exclude the item it names: it is the last one the caller already
+		// holds (#163). It used to be `<=` for both directions, which made
+		// newest-first repeat one article on every page and oldest-first
+		// return page one for as long as anybody kept asking:
+		//
+		//	oldestFirst=false: page1=[6 5] cursor=5 page2=[5 4]
+		//	oldestFirst=true:  page1=[1 2] cursor=2 page2=[1 2]
+		if f.OldestFirst {
+			where = append(where, "i.id > ?")
+		} else {
+			where = append(where, "i.id < ?")
+		}
 		args = append(args, f.OffsetID)
 	}
 	if f.UpdatedSince > 0 {
