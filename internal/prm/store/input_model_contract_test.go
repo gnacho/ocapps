@@ -172,27 +172,33 @@ func TestInputModelContractCoversEveryInput(t *testing.T) {
 // the table: reflection can walk a type it is handed but cannot list a package.
 func declaredInputTypes(t *testing.T) []string {
 	t.Helper()
-	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", func(fi os.FileInfo) bool {
-		return !strings.HasSuffix(fi.Name(), "_test.go")
-	}, 0)
+	// The files are walked one by one rather than with parser.ParseDir, which
+	// staticcheck flags as deprecated since Go 1.25 (SA1019).
+	entries, err := os.ReadDir(".")
 	if err != nil {
-		t.Fatalf("parsing the package: %v", err)
+		t.Fatalf("reading the package directory: %v", err)
 	}
+	fset := token.NewFileSet()
 	var out []string
-	for _, pkg := range pkgs {
-		for _, file := range pkg.Files {
-			ast.Inspect(file, func(n ast.Node) bool {
-				ts, ok := n.(*ast.TypeSpec)
-				if !ok || !ts.Name.IsExported() || !strings.HasSuffix(ts.Name.Name, "Input") {
-					return true
-				}
-				if _, ok := ts.Type.(*ast.StructType); ok {
-					out = append(out, ts.Name.Name)
-				}
-				return true
-			})
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
 		}
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("parsing %s: %v", name, err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			ts, ok := n.(*ast.TypeSpec)
+			if !ok || !ts.Name.IsExported() || !strings.HasSuffix(ts.Name.Name, "Input") {
+				return true
+			}
+			if _, ok := ts.Type.(*ast.StructType); ok {
+				out = append(out, ts.Name.Name)
+			}
+			return true
+		})
 	}
 	if len(out) == 0 {
 		t.Fatal("found no *Input types at all, so this check is not checking anything")
