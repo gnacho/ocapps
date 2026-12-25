@@ -1,0 +1,39 @@
+version: 2
+
+updates:
+  # 28 direct dependencies with nothing watching them, which is the larger
+  # half of #172. Only the root module is declared: go.mod carries
+  #   replace github.com/rwcarlsen/goexif => ./third_party/goexif
+  # and that copy is kept on purpose. Dependabot ignores locally-replaced
+  # modules, and third_party/goexif/go.mod is deliberately NOT a directory of
+  # its own here, or it would start proposing updates to a fork we maintain.
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      minor-and-patch:
+        patterns:
+          - '*'
+        update-types:
+          - minor
+          - patch
+
+  # ocphotos has had this since October and its actions are current without
+  # anyone looking. This repo did not, and goreleaser-action sat on Node 20 -
+  # in release.yml, the workflow that only runs when a version is cut.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore(ci)
+    groups:
+      actions:
+        patterns:
+          - '*'
