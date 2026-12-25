@@ -13,6 +13,16 @@ type TaskInput struct {
 	Description string `json:"description"`
 	DueAt       *int64 `json:"due_at"`
 	Completed   bool   `json:"completed"`
+	// CompletedAt accepts the name a task is read back under, so a client can
+	// send the record it was given without losing the completion. Any non-null
+	// value means done; the value itself is ignored, because the server owns
+	// the clock and completing a done task keeps its original time.
+	CompletedAt *int64 `json:"completed_at"`
+}
+
+// done reports whether the input asks for a completed task, under either name.
+func (in TaskInput) done() bool {
+	return in.Completed || in.CompletedAt != nil
 }
 
 const taskColumns = `id, book, contact, title, description, due_at, completed_at, created_at, updated_at`
@@ -27,7 +37,7 @@ func (s *Store) CreateTask(sc Scope, in TaskInput) (Task, error) {
 	}
 	now := s.nowUnix()
 	var completed *int64
-	if in.Completed {
+	if in.done() {
 		completed = &now
 	}
 	res, err := s.db.Exec(
@@ -98,7 +108,9 @@ func (s *Store) GetTask(user string, id int64) (Task, error) {
 
 // UpdateTask replaces the writable fields of a task. Completion is idempotent:
 // completing an already completed task keeps the original completion time, so
-// the timeline does not move.
+// the timeline does not move. A task is done when the input says so under
+// either name, so sending back a record that carries completed_at does not
+// reopen it.
 func (s *Store) UpdateTask(user string, id int64, in TaskInput) (Task, error) {
 	if strings.TrimSpace(user) == "" {
 		return Task{}, fmt.Errorf("%w: missing owner", ErrInvalid)
@@ -113,9 +125,9 @@ func (s *Store) UpdateTask(user string, id int64, in TaskInput) (Task, error) {
 	now := s.nowUnix()
 	completed := current.CompletedAt
 	switch {
-	case in.Completed && completed == nil:
+	case in.done() && completed == nil:
 		completed = &now
-	case !in.Completed:
+	case !in.done():
 		completed = nil
 	}
 	if _, err := s.db.Exec(

@@ -214,7 +214,7 @@ Collection | Writable input fields
 | `dates` | `label`, `kind`, `year`, `month`, `day` |
 | `reminders` | `label`, `frequency`, `recur_every`, `year`, `month`, `day`, `date_id` |
 | `activities` | `kind`, `summary`, `description`, `happened_at`, `participants` |
-| `tasks` | `title`, `description`, `due_at`, `completed` |
+| `tasks` | `title`, `description`, `due_at`, `completed`, `completed_at` |
 | `relationships` | `other`, `other_name`, `type`, `note`, `perspective` |
 | `gifts` | `name`, `occasion`, `status`, `amount`, `currency`, `note` |
 | `debts` | `direction`, `amount`, `currency`, `reason`, `status` |
@@ -255,6 +255,11 @@ documented there.
   thing, and an update replaces the guest list.
 - **tasks**: `title` is required. `completed` is a boolean on input; on read it
   is the `completed_at` timestamp (or `null`). Completion is idempotent.
+  `completed_at` is also accepted on input, so a task can be sent back under
+  the name it was read with: any non-null value means done, `null` or absent
+  means open, and the two names can be used interchangeably. The value is
+  ignored, because the server owns the completion clock. Sending neither
+  reopens a completed task, as a full replacement should.
 - **relationships**: exactly one of `other` (a UID in the same book) and
   `other_name` (a free-text name) is expected. Both books must be the same: a
   vault is a closed world. `perspective` says which end the client is editing
