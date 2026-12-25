@@ -132,8 +132,19 @@ dropped, not rejected. The consequence that matters for clients is that the
 stored row is the way to detect a server that is too old to know a field. A
 client sends the field; if the server does not know it, the answer comes back
 without it, and the client can tell. This is deliberate (the question was closed
-as not planned on exactly this reasoning), and it is why the reference below
-lists the full response shape of each entity: those fields are the contract.
+as not planned on exactly this reasoning, and revisited once more in #170), and
+it is why the reference below lists the full response shape of each entity:
+those fields are the contract.
+
+The other half of that bargain is that **a write accepts the record it answered
+with**. A client may send back the entity it was just given, server-assigned
+fields and all, and get the same result as if it had sent only the writable
+ones. That is what makes the tolerant decoder safe to rely on instead of merely
+convenient, and it is enforced rather than promised: every model field is either
+accepted by its input or declared server-owned, checked across all twelve
+collections by `TestInputModelContract`. A field added to a response without a
+way to send it back fails the build, which is how `completed_at` on tasks
+slipped through for months (#168) before the check existed.
 
 A delete is the exception to "answer with a row": collection deletes and the
 journal delete answer `204` with no body, and the life-events delete answers
