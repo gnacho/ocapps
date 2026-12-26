@@ -81,6 +81,114 @@ need_root() {
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "error: missing $1" >&2; exit 1; }; }
 
+# ---------- proxy probe (#176) ----------
+# BEGIN proxy-probe: the test extracts everything up to END proxy-probe and
+# evals it, because this file is served to `sh` through a pipe and cannot
+# source a second one. Moving these markers breaks install_proxy_probe_test.sh
+# loudly, which is the point.
+#
+# classify_probe turns one curl result into a verdict. Pure on purpose: no
+# network, no globals, so every branch is reachable from a test.
+#   $1  HTTP status, "000" when curl never got an answer
+#   $2  Content-Type as reported by curl, any case
+# ->  published | missing | unreachable | offline | unknown
+classify_probe() {
+  _cp_type=$(printf '%s' "${2:-}" | tr '[:upper:]' '[:lower:]')
+  case "${1:-}" in
+    000|"")
+      # Nothing answered. This is NOT evidence that the route is missing: the
+      # public hostname often does not resolve from the server itself
+      # (split-horizon DNS), and calling that a failure would be a confident
+      # wrong answer where the old unconditional line was merely vague.
+      echo offline; return ;;
+    502|503|504)
+      # The proxy is there and published this path, but it cannot reach the
+      # upstream address. This is the container case of ocphotos#163.
+      echo unreachable; return ;;
+  esac
+  case "$_cp_type" in
+    *application/json*)
+      # Reached ocapps: 401 with no session is the healthy answer, and any
+      # other JSON still proves the request got past the web UI.
+      echo published ;;
+    *text/html*)
+      # Fell through to the OpenCloud web UI, which answers its index.html to
+      # anything it does not know. The browser then parses '<' as JSON.
+      echo missing ;;
+    *)
+      echo unknown ;;
+  esac
+}
+
+# probe_paths lists the namespaces worth probing, one "label path" pair per
+# line. Each path answers without a session, so the probe never carries
+# credentials.
+probe_paths() {
+  cat <<'PATHS'
+photos /ocphotos-api/api/stats
+news /index.php/apps/news/api/v1-3/folders
+notes /index.php/apps/notes/api/v1/notes
+admin /ocapps-admin/api/extensions
+PATHS
+}
+
+# probe_one performs the request and prints "<status> <content-type>".
+# Redirects are not followed: curl does not follow them unless asked, and a
+# redirect off the host is not an answer about our route.
+probe_one() {
+  curl -sS -o /dev/null -m 10 -w '%{http_code} %{content_type}' "$1" 2>/dev/null \
+    || printf '000 '
+}
+# END proxy-probe
+
+# report_proxy probes every namespace and says what it found. Until #176 this
+# step printed "Proxy still missing" unconditionally, on every run, including
+# the ones where it had been published for months: a line that always appears
+# is a line nobody reads, and ocphotos#163 was eight days of diagnosing by hand
+# what the installer already had everything it needed to answer.
+report_proxy() {
+  _rp_missing=""; _rp_unreachable=""; _rp_offline=""; _rp_unknown=""; _rp_ok=""
+  for _rp_pair in $(probe_paths | tr ' ' ':'); do
+    _rp_label=${_rp_pair%%:*}
+    _rp_path=${_rp_pair#*:}
+    # shellcheck disable=SC2046  # splitting "<status> <content-type>" is the point
+    set -- $(probe_one "$OC_URL$_rp_path")
+    case "$(classify_probe "${1:-000}" "${2:-}")" in
+      published)   _rp_ok="$_rp_ok $_rp_label" ;;
+      missing)     _rp_missing="$_rp_missing $_rp_label" ;;
+      unreachable) _rp_unreachable="$_rp_unreachable $_rp_label" ;;
+      offline)     _rp_offline="$_rp_offline $_rp_label" ;;
+      *)           _rp_unknown="$_rp_unknown $_rp_label (HTTP ${1:-?})" ;;
+    esac
+  done
+
+  if [ -n "$_rp_offline" ]; then
+    # Deliberately not reported as a missing route: the public hostname often
+    # does not resolve from the server itself, and a confident wrong answer
+    # would be worse than the vague line this replaced.
+    say "Proxy check could not run from this host ($OC_URL did not answer:$_rp_offline)."
+    say "Verify it from a browser, or publish the routes listed in deploy/README.md."
+    return 0
+  fi
+
+  [ -n "$_rp_ok" ] && say "  proxy OK:$_rp_ok"
+  if [ -n "$_rp_unreachable" ]; then
+    say "Proxy publishes$_rp_unreachable but cannot reach http://$check_addr."
+    say "If the proxy runs in its own container, that address is the container's"
+    say "own loopback. Bind ocapps to 0.0.0.0 and proxy to the host address, or"
+    say "put both on the same network and use the service name."
+  fi
+  if [ -n "$_rp_missing" ]; then
+    say "Proxy route missing for:$_rp_missing (the web UI answered its index.html,"
+    say "which is what makes the browser report \"Unexpected token '<'\")."
+    say "Publish /ocphotos-api/, /index.php/apps/news/, /index.php/apps/notes/,"
+    say "both /ocs/v2.php/cloud/* and /ocapps-admin/ towards http://$check_addr."
+    say "Routes and the reason the strip is gone: deploy/README.md"
+  fi
+  [ -n "$_rp_unknown" ] && say "Proxy check inconclusive for:$_rp_unknown"
+  return 0
+}
+
 # ---------- uninstall ----------
 if [ "$UNINSTALL" = 1 ]; then
   need_root
@@ -265,12 +373,14 @@ case "$check_addr" in
 esac
 if [ "$DRY_RUN" = 1 ]; then
   say "  [dry-run] systemctl is-active opencloud-apps && curl -f http://$check_addr/readyz"
+  probe_paths | while read -r label path; do
+    say "  [dry-run] curl -sS -o /dev/null '$OC_URL$path'   # $label"
+  done
 else
   sleep 2
   systemctl is-active opencloud-apps || { echo "error: the service did not start (journalctl -u opencloud-apps)" >&2; exit 1; }
   curl -fsS -o /dev/null "http://$check_addr/readyz" && say "  readyz OK on $check_addr"
   if [ -x "$HELPER" ]; then "$HELPER" list || true; fi
   say ""
-  say "Proxy still missing: publish /ocphotos-api/, /index.php/apps/news/, /index.php/apps/notes/,"
-  say "both /ocs/v2.php/cloud/* and /ocapps-admin/ towards http://$check_addr."
+  report_proxy
 fi

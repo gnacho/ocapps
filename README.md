@@ -349,6 +349,22 @@ All that is left is publishing the routes on the proxy (`/ocphotos-api/`,
 `/index.php/apps/news/`, `/index.php/apps/notes/`, the two
 `/ocs/v2.php/cloud/*` and `/ocapps-admin/`) towards `127.0.0.1:8077`.
 
+The installer checks that for you on the way out, against the `--url` you gave
+it, and tells you which of three things it found:
+
+- the routes answer, and it says so;
+- a namespace answered with the OpenCloud web UI instead, which means there is
+  no route for it: this is what makes a browser report
+  `Unexpected token '<', "<!DOCTYPE "... is not valid JSON`;
+- a namespace answered `502`, which means the route exists and the proxy cannot
+  reach the address it points at. If the proxy runs in its own container, then
+  `127.0.0.1:8077` is that container's loopback, not the host's: bind ocapps to
+  `0.0.0.0` and proxy to the host address, or put both on the same network and
+  use the service name.
+
+If the public URL does not resolve from the server itself, the check says it
+could not be performed rather than claiming the routes are missing.
+
 ### Port
 
 `8077` is only a default. The service needs one port, the one in
