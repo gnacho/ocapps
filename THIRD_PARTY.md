@@ -9,8 +9,12 @@ the license each upstream declares. It is generated, do not edit it by hand:
 go run tools/thirdparty/main.go > THIRD_PARTY.md
 ```
 
-CI regenerates it and fails if the committed file is out of date, so a new or
-upgraded dependency cannot land without being listed here.
+CI regenerates it and fails if the committed file is out of date, so a new
+dependency, or one whose license changed, cannot land without being listed here.
+
+Resolved versions are deliberately **not** listed: they live in `go.mod` and
+`go.sum`, which are the source of truth for them. Repeating them here only
+created a second record that went stale on every upgrade.
 
 ## Vendored code
 
@@ -24,35 +28,37 @@ proxy at build time.
 
 ## Modules
 
-| Module | Version | License |
-|---|---|---|
-| `github.com/PuerkitoBio/goquery` | v1.14.0 | BSD-3-Clause |
-| `github.com/andybalholm/cascadia` | v1.3.5 | BSD-2-Clause |
-| `github.com/araddon/dateparse` | v0.0.0-20210429162001-6b43995a97de | MIT |
-| `github.com/aymerick/douceur` | v0.2.0 | MIT |
-| `github.com/dustin/go-humanize` | v1.1.0 | MIT |
-| `github.com/gen2brain/h265` | v0.3.4 | MIT |
-| `github.com/go-shiori/dom` | v0.0.0-20230515143342-73569d674e1c | MIT |
-| `github.com/go-shiori/go-readability` | v0.0.0-20251205110129-5db1dc9836f0 | MIT |
-| `github.com/gogs/chardet` | v0.0.0-20211120154057-b7413eaefb8f | MIT |
-| `github.com/google/uuid` | v1.6.0 | BSD-3-Clause |
-| `github.com/gorilla/css` | v1.0.1 | BSD-3-Clause |
-| `github.com/microcosm-cc/bluemonday` | v1.0.27 | BSD-3-Clause |
-| `github.com/mmcdole/gofeed` | v1.7.0 | MIT |
-| `github.com/mmcdole/goxpp/v2` | v2.0.0 | MIT |
-| `github.com/remyoudompheng/bigfft` | v0.0.0-20230129092748-24d4a6f8daec | BSD-3-Clause |
-| `github.com/rwcarlsen/goexif` | v0.0.0-20190401152319-9e8de2bddbd4 | BSD-2-Clause |
-| `golang.org/x/crypto` | v0.62.0 | BSD-3-Clause |
-| `golang.org/x/image` | v0.49.0 | BSD-3-Clause |
-| `golang.org/x/net` | v0.65.0 | BSD-3-Clause |
-| `golang.org/x/sync` | v0.25.0 | BSD-3-Clause |
-| `golang.org/x/sys` | v0.51.0 | BSD-3-Clause |
-| `golang.org/x/text` | v0.45.0 | BSD-3-Clause |
-| `modernc.org/libc` | v1.80.1 | BSD-3-Clause |
-| `modernc.org/mathutil` | v1.7.1 | BSD-3-Clause |
-| `modernc.org/memory` | v1.12.1 | BSD-3-Clause |
-| `modernc.org/sqlite` | v1.64.0 | BSD-3-Clause |
+| Module | License |
+|---|---|
+| `github.com/PuerkitoBio/goquery` | BSD-3-Clause |
+| `github.com/andybalholm/cascadia` | BSD-2-Clause |
+| `github.com/araddon/dateparse` | MIT |
+| `github.com/aymerick/douceur` | MIT |
+| `github.com/dustin/go-humanize` | MIT |
+| `github.com/gen2brain/h265` | MIT |
+| `github.com/go-shiori/dom` | MIT |
+| `github.com/go-shiori/go-readability` | MIT |
+| `github.com/gogs/chardet` | MIT |
+| `github.com/google/uuid` | BSD-3-Clause |
+| `github.com/gorilla/css` | BSD-3-Clause |
+| `github.com/microcosm-cc/bluemonday` | BSD-3-Clause |
+| `github.com/mmcdole/gofeed` | MIT |
+| `github.com/mmcdole/goxpp/v2` | MIT |
+| `github.com/remyoudompheng/bigfft` | BSD-3-Clause |
+| `github.com/rwcarlsen/goexif` | BSD-2-Clause |
+| `golang.org/x/crypto` | BSD-3-Clause |
+| `golang.org/x/image` | BSD-3-Clause |
+| `golang.org/x/net` | BSD-3-Clause |
+| `golang.org/x/sync` | BSD-3-Clause |
+| `golang.org/x/sys` | BSD-3-Clause |
+| `golang.org/x/text` | BSD-3-Clause |
+| `modernc.org/libc` | BSD-3-Clause |
+| `modernc.org/mathutil` | BSD-3-Clause |
+| `modernc.org/memory` | BSD-3-Clause |
+| `modernc.org/sqlite` | BSD-3-Clause |
 
 The license column is detected from the license file the module ships in the
-module cache. `unrecognized` means no license file was found, or its text did not
-match a known signature: check upstream before relying on that module.
+module cache, at the version `go.mod` currently resolves to, so an upgrade that
+changes a license changes this file too. `unrecognized` means no license file was
+found, or its text did not match a known signature: check upstream before relying
+on that module.
