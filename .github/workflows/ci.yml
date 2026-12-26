@@ -82,3 +82,7 @@ jobs:
         run: bash -n deploy/ocapps-thumb-warm.sh
       - name: Tests (thumbnail warm-up)
         run: bash deploy/ocapps-thumb-warm_test.sh
+      - name: Syntax check (installer)
+        run: sh -n install.sh
+      - name: Tests (installer proxy probe)
+        run: bash deploy/install_proxy_probe_test.sh
