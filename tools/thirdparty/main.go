@@ -82,25 +82,24 @@ func main() {
 			continue
 		}
 		dir := m.Dir
-		version := m.Version
-		if m.Replace != nil {
-			if m.Replace.Dir != "" {
-				dir = m.Replace.Dir
-			}
-			if m.Replace.Version != "" {
-				version = m.Replace.Version
-			}
+		if m.Replace != nil && m.Replace.Dir != "" {
+			dir = m.Replace.Dir
 		}
-		if version == "" {
-			version = "replaced"
-		}
-		rows = append(rows, fmt.Sprintf("| `%s` | %s | %s |", m.Path, version, detect(dir)))
+		// No version column on purpose (#175). go.mod and go.sum already hold
+		// the resolved versions and are the source of truth for them; copying
+		// them here created a second record that went stale on every upgrade
+		// and failed the CI check by construction, since Dependabot edits
+		// go.mod and cannot run this generator. What this inventory adds is
+		// the one thing go.mod does not carry: the license. The license is
+		// read from the module as resolved in the cache, so an upgrade that
+		// changes a license still changes this file and still fails the check.
+		rows = append(rows, fmt.Sprintf("| `%s` | %s |", m.Path, detect(dir)))
 	}
 	sort.Strings(rows)
 
 	var b bytes.Buffer
 	b.WriteString(header)
-	b.WriteString("| Module | Version | License |\n|---|---|---|\n")
+	b.WriteString("| Module | License |\n|---|---|\n")
 	for _, r := range rows {
 		b.WriteString(r)
 		b.WriteString("\n")
@@ -118,8 +117,12 @@ the license each upstream declares. It is generated, do not edit it by hand:
 
 ` + "```sh\ngo run tools/thirdparty/main.go > THIRD_PARTY.md\n```" + `
 
-CI regenerates it and fails if the committed file is out of date, so a new or
-upgraded dependency cannot land without being listed here.
+CI regenerates it and fails if the committed file is out of date, so a new
+dependency, or one whose license changed, cannot land without being listed here.
+
+Resolved versions are deliberately **not** listed: they live in ` + "`go.mod`" + ` and
+` + "`go.sum`" + `, which are the source of truth for them. Repeating them here only
+created a second record that went stale on every upgrade.
 
 ## Vendored code
 
@@ -137,8 +140,10 @@ proxy at build time.
 
 const footer = `
 The license column is detected from the license file the module ships in the
-module cache. ` + "`unrecognized`" + ` means no license file was found, or its text did not
-match a known signature: check upstream before relying on that module.
+module cache, at the version ` + "`go.mod`" + ` currently resolves to, so an upgrade that
+changes a license changes this file too. ` + "`unrecognized`" + ` means no license file was
+found, or its text did not match a known signature: check upstream before relying
+on that module.
 `
 
 // compiledModules returns the sorted, de-duplicated module paths behind the
