@@ -115,6 +115,39 @@ if printf '%s\n' "$out" | grep -q "\[dry-run\] curl .*ocphotos-api/api/stats"; t
 else
     bad "dry-run does not print the probe it would make"
 fi
+
+# The usage text says --url is not required with --dry-run (#179): the run must
+# work without it and print an obvious placeholder instead of a real target.
+out=$(sh "$installer" --dry-run 2>&1 || true)
+if printf '%s\n' "$out" | grep -q "\[dry-run\] curl .*cloud.example.com/ocphotos-api/api/stats"; then
+    ok "dry-run works without --url and prints a placeholder target"
+else
+    bad "dry-run without --url did not print the probe with the placeholder"
+fi
+
+# Resolving the latest release asked api.github.com even in a dry run (#182),
+# which made this test fail whenever the shared runner hit the rate limit. A
+# curl that logs its calls and fails proves the dry run never reaches it.
+stub=$(mktemp -d)
+cat > "$stub/curl" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$CURL_LOG"
+exit 1
+STUB
+chmod +x "$stub/curl"
+: > "$stub/log"
+out=$(CURL_LOG="$stub/log" PATH="$stub:$PATH" sh "$installer" --dry-run 2>&1 || true)
+if [ -s "$stub/log" ]; then
+    bad "dry-run called curl: $(cat "$stub/log")"
+else
+    ok "dry-run never calls curl"
+fi
+rm -rf "$stub"
+if printf '%s\n' "$out" | grep -q "version: latest (resolved on a real run)"; then
+    ok "dry-run does not resolve the latest release over the network"
+else
+    bad "dry-run did not use the unresolved version placeholder"
+fi
 if printf '%s\n' "$out" | grep -q "Proxy still missing"; then
     bad "the unconditional 'Proxy still missing' line is still being printed"
 else
