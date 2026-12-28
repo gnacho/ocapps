@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -154,6 +156,65 @@ func noteTitleAndCategory(p, suffix string) (title, category string) {
 	return title, category
 }
 
+// trailingCounter matches the " (N)" suffix Nextcloud Notes appends to a note
+// title when another note already uses it.
+var trailingCounter = regexp.MustCompile(`\s\((\d+)\)$`)
+
+// noteExists reports whether a file (not a folder) already exists at the
+// notes-root-relative path rel.
+func (s *Store) noteExists(ctx context.Context, ns *noteSession, rel string) (bool, error) {
+	dir := ""
+	if i := strings.LastIndexByte(rel, '/'); i >= 0 {
+		dir = rel[:i]
+	}
+	entries, err := ns.dav.Propfind(ctx, ns.href(dir), 1)
+	if err != nil {
+		if errors.Is(err, webdav.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, e := range entries {
+		if !e.IsDir && ns.relPath(e.Href) == rel {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// uniqueNoteRel returns a notes-root-relative path for a note in category that
+// does not collide with an existing note file, plus the title it resolves to.
+// A taken name gets " (2)", " (3)"... appended to the title, like Nextcloud
+// Notes does, so creating or renaming a note never overwrites another note
+// that happens to share its title.
+//
+// self is the path the note already has when renaming ("" when creating): its
+// own file is not a collision, so renaming a note to the title it currently
+// resolves to keeps that path instead of jumping to the next free suffix.
+func (s *Store) uniqueNoteRel(ctx context.Context, ns *noteSession, category, title, self string) (rel, resolved string, err error) {
+	base := title
+	next := 2
+	if m := trailingCounter.FindStringSubmatch(title); m != nil {
+		if n, perr := strconv.Atoi(m[1]); perr == nil {
+			base = title[:len(title)-len(m[0])]
+			next = n + 1
+		}
+	}
+	candidate := title
+	for {
+		rel = notePath(category, candidate, ns.suffix)
+		taken, err := s.noteExists(ctx, ns, rel)
+		if err != nil {
+			return "", "", err
+		}
+		if !taken || rel == self {
+			return rel, candidate, nil
+		}
+		candidate = fmt.Sprintf("%s (%d)", base, next)
+		next++
+	}
+}
+
 // ensureDir Mkcols the notes root (when configured) and each category segment
 // in order. Mkcol is idempotent.
 func (s *Store) ensureDir(ctx context.Context, ns *noteSession, category string) error {
@@ -294,8 +355,11 @@ func (s *Store) CreateNote(ctx context.Context, user, title, content, category s
 	if err != nil {
 		return nil, err
 	}
-	rel := notePath(category, title, ns.suffix)
 	if err := s.ensureDir(ctx, ns, category); err != nil {
+		return nil, err
+	}
+	rel, title, err := s.uniqueNoteRel(ctx, ns, category, title, "")
+	if err != nil {
 		return nil, err
 	}
 	if err := ns.dav.Put(ctx, ns.href(rel), "text/markdown", []byte(content)); err != nil {
@@ -420,11 +484,17 @@ func (s *Store) UpdateNote(ctx context.Context, user string, id int64, title, co
 		if err := s.ensureDir(ctx, ns, newCategory); err != nil {
 			return nil, err
 		}
-		if err := ns.dav.Move(ctx, ns.href(oldRel), ns.href(newRel)); err != nil {
+		newRel, newTitle, err = s.uniqueNoteRel(ctx, ns, newCategory, newTitle, oldRel)
+		if err != nil {
 			return nil, err
 		}
-		if _, err := s.db.Exec(`UPDATE notes_index SET path=? WHERE id=? AND user=?`, newRel, id, user); err != nil {
-			return nil, err
+		if newRel != oldRel {
+			if err := ns.dav.Move(ctx, ns.href(oldRel), ns.href(newRel)); err != nil {
+				return nil, err
+			}
+			if _, err := s.db.Exec(`UPDATE notes_index SET path=? WHERE id=? AND user=?`, newRel, id, user); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if content != nil {
@@ -432,8 +502,12 @@ func (s *Store) UpdateNote(ctx context.Context, user string, id int64, title, co
 			return nil, err
 		}
 	}
+	favInt := int64(0)
+	if existing.Favorite {
+		favInt = 1
+	}
 	if favorite != nil {
-		favInt := 0
+		favInt = 0
 		if *favorite {
 			favInt = 1
 		}
@@ -441,7 +515,20 @@ func (s *Store) UpdateNote(ctx context.Context, user string, id int64, title, co
 			return nil, err
 		}
 	}
-	return s.GetNote(ctx, user, id)
+	// The answer is built from what was just written instead of reading the
+	// note back from WebDAV: a failing re-read after a successful write would
+	// answer 500 with the file already changed, leaving the client's ETag stale
+	// and every retry of the same save rejected with 412.
+	etag, modified := ns.stat(ctx, newRel)
+	return &Note{
+		ID:       id,
+		Etag:     etag,
+		Modified: modified,
+		Title:    newTitle,
+		Category: newCategory,
+		Content:  newContent,
+		Favorite: favInt == 1,
+	}, nil
 }
 
 // DeleteNote moves a note to the trash. The file and its attachments stay until

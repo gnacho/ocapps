@@ -213,6 +213,9 @@ func TestUpdateNoteIfMatchMismatch(t *testing.T) {
 	if w.Code != http.StatusPreconditionFailed {
 		t.Fatalf("status = %d, want 412", w.Code)
 	}
+	if ct := w.Header().Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", ct)
+	}
 
 	got, err := s.store.GetNote(context.Background(), "user-a", note.ID)
 	if err != nil {

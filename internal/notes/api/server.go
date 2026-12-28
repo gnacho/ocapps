@@ -639,6 +639,7 @@ func (s *Server) handleCreateNote(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	note, err := s.store.CreateNote(r.Context(), user, input.Title, input.Content, input.Category)
 	if err != nil {
+		slog.Warn("notes: create failed", "title", input.Title, "err", err)
 		http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
 		return
 	}
@@ -684,8 +685,8 @@ func (s *Server) handleUpdateNote(w http.ResponseWriter, r *http.Request, id int
 
 	expectedEtag := strings.Trim(r.Header.Get("If-Match"), "\"")
 	if expectedEtag != "" && expectedEtag != note.Etag {
-		w.WriteHeader(http.StatusPreconditionFailed)
 		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusPreconditionFailed)
 		_ = json.NewEncoder(w).Encode(note)
 		return
 	}
@@ -707,6 +708,7 @@ func (s *Server) handleUpdateNote(w http.ResponseWriter, r *http.Request, id int
 
 	updated, err := s.store.UpdateNote(r.Context(), user, id, input.Title, input.Content, input.Category, favorite)
 	if err != nil {
+		slog.Warn("notes: update failed", "note", id, "err", err)
 		http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
 		return
 	}

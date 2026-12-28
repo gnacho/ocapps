@@ -913,3 +913,45 @@ func TestJsonBoolAcceptsNullAsUnset(t *testing.T) {
 		t.Fatal("an unusable value must be rejected")
 	}
 }
+
+func TestRouterCreateWithDuplicateTitleKeepsBothNotes(t *testing.T) {
+	_, h := newRouterServer(t)
+
+	var created []store.Note
+	for _, body := range []string{
+		`{"title":"hello","content":"first"}`,
+		`{"title":"hello","content":"second"}`,
+	} {
+		w := do(t, h, http.MethodPost, Base+"notes", strings.NewReader(body))
+		if w.Code != http.StatusOK {
+			t.Fatalf("create status = %d, want 200 (%s)", w.Code, w.Body.String())
+		}
+		var n store.Note
+		if err := json.Unmarshal(w.Body.Bytes(), &n); err != nil {
+			t.Fatalf("decode created note: %v", err)
+		}
+		created = append(created, n)
+	}
+	if created[0].Title != "hello" || created[1].Title != "hello (2)" {
+		t.Fatalf("titles = %q, %q, want hello, hello (2)", created[0].Title, created[1].Title)
+	}
+	if created[0].ID == created[1].ID {
+		t.Fatalf("ids = %d, %d, want distinct", created[0].ID, created[1].ID)
+	}
+
+	w := do(t, h, http.MethodGet, Base+"notes", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want 200", w.Code)
+	}
+	var list []store.Note
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	contents := map[string]string{}
+	for _, n := range list {
+		contents[n.Title] = n.Content
+	}
+	if len(contents) != 2 || contents["hello"] != "first" || contents["hello (2)"] != "second" {
+		t.Fatalf("list = %+v, want both notes with their own content", list)
+	}
+}
