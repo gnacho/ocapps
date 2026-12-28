@@ -521,3 +521,28 @@ func TestUpdateNoteRenameOntoExistingTitleDoesNotOverwrite(t *testing.T) {
 		t.Fatalf("original note = %+v (%v)", stored, err)
 	}
 }
+
+func TestUpdateNoteRenameToItsOwnResolvedTitleKeepsTheNote(t *testing.T) {
+	s, fake := openTestStoreWithFake(t)
+	ctx := context.Background()
+	newNote(t, s, "user-a", "hello", "first", "")
+	second := newNote(t, s, "user-a", "hello", "second", "")
+	if second.Title != "hello (2)" {
+		t.Fatalf("second title = %q, want hello (2)", second.Title)
+	}
+
+	title := "hello"
+	got, err := s.UpdateNote(ctx, "user-a", second.ID, &title, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("UpdateNote: %v", err)
+	}
+	if got.Title != "hello (2)" || got.Content != "second" {
+		t.Fatalf("note = %+v, want it kept as hello (2)", got)
+	}
+	if c, ok := fake.Content(authFor("user-a"), noteFile("hello.md")); !ok || string(c) != "first" {
+		t.Fatalf("hello.md = %q (%v), want the first note untouched", c, ok)
+	}
+	if c, ok := fake.Content(authFor("user-a"), noteFile("hello (2).md")); !ok || string(c) != "second" {
+		t.Fatalf("hello (2).md = %q (%v), want the second note kept", c, ok)
+	}
+}

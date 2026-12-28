@@ -187,7 +187,11 @@ func (s *Store) noteExists(ctx context.Context, ns *noteSession, rel string) (bo
 // A taken name gets " (2)", " (3)"... appended to the title, like Nextcloud
 // Notes does, so creating or renaming a note never overwrites another note
 // that happens to share its title.
-func (s *Store) uniqueNoteRel(ctx context.Context, ns *noteSession, category, title string) (rel, resolved string, err error) {
+//
+// self is the path the note already has when renaming ("" when creating): its
+// own file is not a collision, so renaming a note to the title it currently
+// resolves to keeps that path instead of jumping to the next free suffix.
+func (s *Store) uniqueNoteRel(ctx context.Context, ns *noteSession, category, title, self string) (rel, resolved string, err error) {
 	base := title
 	next := 2
 	if m := trailingCounter.FindStringSubmatch(title); m != nil {
@@ -203,7 +207,7 @@ func (s *Store) uniqueNoteRel(ctx context.Context, ns *noteSession, category, ti
 		if err != nil {
 			return "", "", err
 		}
-		if !taken {
+		if !taken || rel == self {
 			return rel, candidate, nil
 		}
 		candidate = fmt.Sprintf("%s (%d)", base, next)
@@ -354,7 +358,7 @@ func (s *Store) CreateNote(ctx context.Context, user, title, content, category s
 	if err := s.ensureDir(ctx, ns, category); err != nil {
 		return nil, err
 	}
-	rel, title, err := s.uniqueNoteRel(ctx, ns, category, title)
+	rel, title, err := s.uniqueNoteRel(ctx, ns, category, title, "")
 	if err != nil {
 		return nil, err
 	}
@@ -480,15 +484,17 @@ func (s *Store) UpdateNote(ctx context.Context, user string, id int64, title, co
 		if err := s.ensureDir(ctx, ns, newCategory); err != nil {
 			return nil, err
 		}
-		newRel, _, err = s.uniqueNoteRel(ctx, ns, newCategory, newTitle)
+		newRel, newTitle, err = s.uniqueNoteRel(ctx, ns, newCategory, newTitle, oldRel)
 		if err != nil {
 			return nil, err
 		}
-		if err := ns.dav.Move(ctx, ns.href(oldRel), ns.href(newRel)); err != nil {
-			return nil, err
-		}
-		if _, err := s.db.Exec(`UPDATE notes_index SET path=? WHERE id=? AND user=?`, newRel, id, user); err != nil {
-			return nil, err
+		if newRel != oldRel {
+			if err := ns.dav.Move(ctx, ns.href(oldRel), ns.href(newRel)); err != nil {
+				return nil, err
+			}
+			if _, err := s.db.Exec(`UPDATE notes_index SET path=? WHERE id=? AND user=?`, newRel, id, user); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if content != nil {
@@ -496,8 +502,12 @@ func (s *Store) UpdateNote(ctx context.Context, user string, id int64, title, co
 			return nil, err
 		}
 	}
+	favInt := int64(0)
+	if existing.Favorite {
+		favInt = 1
+	}
 	if favorite != nil {
-		favInt := 0
+		favInt = 0
 		if *favorite {
 			favInt = 1
 		}
@@ -505,7 +515,20 @@ func (s *Store) UpdateNote(ctx context.Context, user string, id int64, title, co
 			return nil, err
 		}
 	}
-	return s.GetNote(ctx, user, id)
+	// The answer is built from what was just written instead of reading the
+	// note back from WebDAV: a failing re-read after a successful write would
+	// answer 500 with the file already changed, leaving the client's ETag stale
+	// and every retry of the same save rejected with 412.
+	etag, modified := ns.stat(ctx, newRel)
+	return &Note{
+		ID:       id,
+		Etag:     etag,
+		Modified: modified,
+		Title:    newTitle,
+		Category: newCategory,
+		Content:  newContent,
+		Favorite: favInt == 1,
+	}, nil
 }
 
 // DeleteNote moves a note to the trash. The file and its attachments stay until
