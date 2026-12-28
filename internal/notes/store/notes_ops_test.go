@@ -431,3 +431,93 @@ func TestTrashPurgeByTrashAndExpiry(t *testing.T) {
 		t.Fatalf("trash = %+v (%v), want only the fresh note", trash, err)
 	}
 }
+
+func TestCreateWithDuplicateTitleDoesNotOverwrite(t *testing.T) {
+	s, fake := openTestStoreWithFake(t)
+	ctx := context.Background()
+	first := newNote(t, s, "user-a", "hello", "first body", "")
+	second := newNote(t, s, "user-a", "hello", "second body", "")
+	third := newNote(t, s, "user-a", "hello", "third body", "")
+
+	if second.Title != "hello (2)" || third.Title != "hello (3)" {
+		t.Fatalf("titles = %q, %q, want hello (2), hello (3)", second.Title, third.Title)
+	}
+	if first.ID == second.ID || second.ID == third.ID {
+		t.Fatalf("ids = %d, %d, %d, want distinct rows", first.ID, second.ID, third.ID)
+	}
+
+	// Each note keeps its own content on its own file.
+	for path, want := range map[string]string{
+		"hello.md":     "first body",
+		"hello (2).md": "second body",
+		"hello (3).md": "third body",
+	} {
+		if got, ok := fake.Content(authFor("user-a"), noteFile(path)); !ok || string(got) != want {
+			t.Fatalf("%s = %q (%v), want %q", path, got, ok, want)
+		}
+	}
+
+	// The second note is readable through its id, not just in the tree.
+	got, err := s.GetNote(ctx, "user-a", second.ID)
+	if err != nil {
+		t.Fatalf("GetNote: %v", err)
+	}
+	if got.Title != "hello (2)" || got.Content != "second body" {
+		t.Fatalf("second note = %+v", got)
+	}
+}
+
+func TestCreateContinuesAnExistingCounter(t *testing.T) {
+	s, fake := openTestStoreWithFake(t)
+	newNote(t, s, "user-a", "hello", "a", "")
+	newNote(t, s, "user-a", "hello", "b", "")
+	// Creating directly with the already-suffixed name does not overwrite either.
+	n := newNote(t, s, "user-a", "hello (2)", "c", "")
+	if n.Title != "hello (3)" {
+		t.Fatalf("title = %q, want hello (3)", n.Title)
+	}
+	if got, ok := fake.Content(authFor("user-a"), noteFile("hello (2).md")); !ok || string(got) != "b" {
+		t.Fatalf("hello (2).md = %q (%v), want the second note untouched", got, ok)
+	}
+}
+
+func TestCreateWithSameTitleInDifferentCategoriesKeepsBoth(t *testing.T) {
+	s, fake := openTestStoreWithFake(t)
+	works := newNote(t, s, "user-a", "hello", "w", "work")
+	home := newNote(t, s, "user-a", "hello", "h", "home")
+	if works.Title != "hello" || home.Title != "hello" {
+		t.Fatalf("titles = %q, %q, want both unchanged", works.Title, home.Title)
+	}
+	if got, ok := fake.Content(authFor("user-a"), noteFile("work/hello.md")); !ok || string(got) != "w" {
+		t.Fatalf("work/hello.md = %q (%v)", got, ok)
+	}
+	if got, ok := fake.Content(authFor("user-a"), noteFile("home/hello.md")); !ok || string(got) != "h" {
+		t.Fatalf("home/hello.md = %q (%v)", got, ok)
+	}
+}
+
+func TestUpdateNoteRenameOntoExistingTitleDoesNotOverwrite(t *testing.T) {
+	s, fake := openTestStoreWithFake(t)
+	ctx := context.Background()
+	one := newNote(t, s, "user-a", "one", "original", "")
+	two := newNote(t, s, "user-a", "two", "renamed", "")
+
+	title := "one"
+	got, err := s.UpdateNote(ctx, "user-a", two.ID, &title, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("UpdateNote: %v", err)
+	}
+	if got.Title != "one (2)" || got.Content != "renamed" {
+		t.Fatalf("note = %+v, want title one (2) with its own content", got)
+	}
+	if c, ok := fake.Content(authFor("user-a"), noteFile("one.md")); !ok || string(c) != "original" {
+		t.Fatalf("one.md = %q (%v), want the original note untouched", c, ok)
+	}
+	if c, ok := fake.Content(authFor("user-a"), noteFile("one (2).md")); !ok || string(c) != "renamed" {
+		t.Fatalf("one (2).md = %q (%v), want the renamed note", c, ok)
+	}
+	// The original note still resolves under its id.
+	if stored, err := s.GetNote(ctx, "user-a", one.ID); err != nil || stored.Title != "one" {
+		t.Fatalf("original note = %+v (%v)", stored, err)
+	}
+}
