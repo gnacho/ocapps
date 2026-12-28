@@ -211,7 +211,19 @@ need_root
 need curl
 need tar
 
-[ -n "$OC_URL" ] || { echo "error: missing --url (public OpenCloud URL)" >&2; usage; }
+URL_PLACEHOLDER=0
+if [ -z "$OC_URL" ]; then
+  if [ "$DRY_RUN" = 1 ]; then
+    # The usage text promises --url is not needed with --dry-run (#179): a
+    # placeholder keeps the printed commands readable without asking for a
+    # target that a dry run never contacts.
+    OC_URL="https://cloud.example.com"
+    URL_PLACEHOLDER=1
+  else
+    echo "error: missing --url (public OpenCloud URL)" >&2
+    usage
+  fi
+fi
 case "$OC_URL" in http://*|https://*) ;; *) echo "error: --url must start with http(s)://" >&2; exit 1 ;; esac
 OC_URL="${OC_URL%/}"
 case "$LISTEN" in *:*) ;; *) echo "error: --listen must be host:port" >&2; exit 1 ;; esac
@@ -225,18 +237,28 @@ case "$arch" in
 esac
 
 say "== ocapps at $OC_URL ($GOARCH)$([ "$DRY_RUN" = 1 ] && echo ' [dry-run]')"
+[ "$URL_PLACEHOLDER" = 1 ] && say "   no --url given: using $OC_URL as a placeholder"
 
 # 1. version and binary
 if [ -z "$VERSION" ]; then
-  api="https://api.github.com/repos/$REPO/releases/latest"
-  VERSION=$(curl -fsSL "$api" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
-  [ -n "$VERSION" ] || { echo "error: could not resolve the latest version" >&2; exit 1; }
+  if [ "$DRY_RUN" = 1 ]; then
+    # A dry run touches nothing, the network included (#182): asking the GitHub
+    # API for the latest release made the printed probe depend on an
+    # unauthenticated request that can be rate limited.
+    VERSION="latest"
+  else
+    api="https://api.github.com/repos/$REPO/releases/latest"
+    VERSION=$(curl -fsSL "$api" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
+    [ -n "$VERSION" ] || { echo "error: could not resolve the latest version" >&2; exit 1; }
+  fi
 fi
-case "$VERSION" in v*) ;; *) VERSION="v$VERSION" ;; esac
+if [ "$VERSION" != latest ]; then
+  case "$VERSION" in v*) ;; *) VERSION="v$VERSION" ;; esac
+fi
 plain="${VERSION#v}"
 tarball="ocapps_${plain}_linux_${GOARCH}.tar.gz"
 base="https://github.com/$REPO/releases/download/$VERSION"
-say "   version: $VERSION"
+say "   version: $VERSION$([ "$VERSION" = latest ] && echo ' (resolved on a real run)')"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
