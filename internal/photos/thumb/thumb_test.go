@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	_ "image/jpeg"
@@ -14,8 +15,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gnacho/ocapps/internal/common/webdav"
 )
@@ -332,4 +335,81 @@ func TestGetPutsWhiteBehindTransparency(t *testing.T) {
 	if mr>>8 < 150 || mg>>8 > 110 || mb>>8 > 110 {
 		t.Fatalf("centre of the mark = rgb(%d,%d,%d), want the red block", mr>>8, mg>>8, mb>>8)
 	}
+}
+
+// TestGetBoundsConcurrentDecodes (#191): a grid of HEIC asks for many
+// thumbnails at once; without a bound the decodes pile up and OOM-kill the
+// service on a 2 GB container.
+func TestGetBoundsConcurrentDecodes(t *testing.T) {
+	srv, _ := imageServer(t, 200, "image/png", pngFixture(t, 40, 30))
+	svc, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	var cur, peak int32
+	svc.decodeFn = func(data []byte) (image.Image, error) {
+		n := atomic.AddInt32(&cur, 1)
+		for {
+			p := atomic.LoadInt32(&peak)
+			if n <= p || atomic.CompareAndSwapInt32(&peak, p, n) {
+				break
+			}
+		}
+		time.Sleep(30 * time.Millisecond)
+		atomic.AddInt32(&cur, -1)
+		return decode(data)
+	}
+	dav := webdav.NewBearer(srv.URL, "tok")
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			href := fmt.Sprintf("/dav/spaces/x/p%d.png", i)
+			if _, err := svc.Get(context.Background(), dav, href, fmt.Sprintf("e%d", i), 32); err != nil {
+				t.Errorf("Get %d: %v", i, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if peak > maxDecodeConcurrency {
+		t.Errorf("concurrent decodes peaked at %d, want at most %d", peak, maxDecodeConcurrency)
+	}
+}
+
+// TestGetHonoursContextWhileWaitingForDecodeSlot: a client that leaves while
+// queued must not keep waiting nor decode anything.
+func TestGetHonoursContextWhileWaitingForDecodeSlot(t *testing.T) {
+	srv, _ := imageServer(t, 200, "image/png", pngFixture(t, 40, 30))
+	svc, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	release := make(chan struct{})
+	started := make(chan struct{}, maxDecodeConcurrency)
+	svc.decodeFn = func(data []byte) (image.Image, error) {
+		started <- struct{}{}
+		<-release
+		return decode(data)
+	}
+	dav := webdav.NewBearer(srv.URL, "tok")
+	var wg sync.WaitGroup
+	// Fill every slot.
+	for i := 0; i < maxDecodeConcurrency; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, _ = svc.Get(context.Background(), dav, fmt.Sprintf("/x/p%d.png", i), fmt.Sprintf("e%d", i), 32)
+		}(i)
+	}
+	for i := 0; i < maxDecodeConcurrency; i++ {
+		<-started
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := svc.Get(ctx, dav, "/x/queued.png", "eq", 32); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded while every slot is busy", err)
+	}
+	close(release)
+	wg.Wait()
 }
