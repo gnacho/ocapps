@@ -37,6 +37,26 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"share": store.Share{Token: token, ItemID: id, URL: url}})
 }
 
+// listShares: inventory of the articles with a public URL (GET /shares).
+//
+// Sharing created a public link without any way to enumerate them afterwards:
+// the item payload carries nothing about shares and there is no per-article
+// GET. The reader fetches this list once and uses it both for the inventory
+// and to know whether the open article is already shared (gnacho/ocnews#141).
+// The extension 0.2.8 calls it on opening any article, so without this route
+// every open shows "Could not load shared articles: HTTP 404" (gnacho/ocapps#185).
+func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
+	shares, err := s.store.ListShares(user(r).ID)
+	if err != nil {
+		s.logError(w, r, "list shares", err)
+		return
+	}
+	for i := range shares {
+		shares[i].URL = Base + "/share/" + shares[i].Token
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"shares": shares})
+}
+
 // deleteShare: disables the public URL of an article (DELETE /items/{id}/share).
 func (s *Server) deleteShare(w http.ResponseWriter, r *http.Request) {
 	id, err := parseID(r.PathValue("itemId"))

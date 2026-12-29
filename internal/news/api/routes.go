@@ -51,6 +51,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /items/{itemId}/unstar", s.markItem(false, "starred"))
 	mux.HandleFunc("POST /items/{itemId}/share", s.createShare)
 	mux.HandleFunc("DELETE /items/{itemId}/share", s.deleteShare)
+	mux.HandleFunc("GET /shares", s.listShares)
 
 	// Bulk marking: the official spec contradicts itself (definitions: POST with
 	// "itemIds", How To Sync section: PUT with "items") -> we register both
