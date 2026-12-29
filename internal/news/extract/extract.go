@@ -22,7 +22,7 @@ import (
 const (
 	maxArticleBytes = 5 << 20 // 5 MB of HTML
 	minTextLen      = 250     // less than this = failed extraction
-	userAgent       = "Mozilla/5.0 (compatible; ocnews/0.5; +https://github.com/gnacho/ocnews)"
+	userAgent       = "Mozilla/5.0 (compatible; ocnews/0.5; https://github.com/gnacho/ocnews)"
 )
 
 type Extractor struct {
