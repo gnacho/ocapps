@@ -42,7 +42,7 @@ const (
 
 	maxImageBytes = 8 << 20 // 8 MB
 	fetchTimeout  = 15 * time.Second
-	userAgent     = "ocapps/0.1 (+https://github.com/gnacho/ocapps)"
+	userAgent     = "ocapps/0.1 (https://github.com/gnacho/ocapps)"
 )
 
 type Proxy struct {
