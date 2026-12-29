@@ -46,6 +46,16 @@ purpose: warming up is something you do after a cache version bump or an
 import, not every week. A scheduled run would spend hours re-requesting
 thumbnails that are already there.
 
+On small containers, set `GOMEMLIMIT` (for example `GOMEMLIMIT=700MiB` in
+`/etc/ocapps/env` on a 2 GB container). Go does not return the heap to the OS
+by itself: after a scan the process sits on >1 GB RSS, and decoding a 12 MP
+HEIC thumbnail peaks at ~100-200 MB, so a grid of HEIC asked at once was
+enough for the OOM killer to take `opencloud-apps` down (issue #191). The code
+now decodes at most two thumbnails at a time and the warm-up keeps HEIC cached;
+the runtime limit covers the rest. Pre-warm HEIC with
+`/root/warm_heic.py`-style sequential loops or the warm unit above after a
+cache version bump.
+
 **Why this is in the repository at all.** It used to live only on the server,
 as a file somebody had written there once. The default listen port then moved
 from 8096, because it collided with Jellyfin, to 8077, and the script kept

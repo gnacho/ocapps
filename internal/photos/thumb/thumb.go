@@ -40,13 +40,30 @@ var ErrUnsupported = errors.New("format without a native decoder")
 // thumbnail is identical).
 type Service struct {
 	cacheDir string
+	// decodeSem bounds how many thumbnails are decoded at the same time (#191).
+	// Decoding a 12 MP HEIC peaks at ~100-200 MB: without a bound, a client
+	// opening a grid of HEIC at once pushed the process to 1.5 GB and the OOM
+	// killer took the whole service down on a 2 GB container. Cached
+	// thumbnails never touch it, so the common path pays nothing.
+	decodeSem chan struct{}
+	// decodeFn is the image decoder; a field so tests can observe the bound
+	// without depending on a slow real decoder.
+	decodeFn func([]byte) (image.Image, error)
 }
+
+// maxDecodeConcurrency is how many thumbnails are decoded at once. Two keeps
+// the peak bounded on a small container and the queue short for a grid.
+const maxDecodeConcurrency = 2
 
 func New(cacheDir string) (*Service, error) {
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return nil, err
 	}
-	return &Service{cacheDir: cacheDir}, nil
+	return &Service{
+		cacheDir:  cacheDir,
+		decodeSem: make(chan struct{}, maxDecodeConcurrency),
+		decodeFn:  decode,
+	}, nil
 }
 
 // cacheVersion salts the cache key: bump it whenever the generation of a
@@ -151,9 +168,17 @@ func (s *Service) Get(ctx context.Context, dav *webdav.Client, href, etag string
 	if err != nil {
 		return "", err
 	}
-	img, err := decode(data)
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrUnsupported, err)
+	// Wait for a decode slot, honouring the request context: a client that
+	// goes away while queued must not keep a slot or a decode running.
+	select {
+	case s.decodeSem <- struct{}{}:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	img, derr := s.decodeFn(data)
+	if derr != nil {
+		<-s.decodeSem
+		return "", fmt.Errorf("%w: %v", ErrUnsupported, derr)
 	}
 	// HEIC comes out already rotated (AutoRotate applies irot/imir/clap); the
 	// rest carries the rotation in the EXIF orientation, which the decoder
@@ -182,6 +207,9 @@ func (s *Service) Get(ctx context.Context, dav *webdav.Client, href, etag string
 	// every theme, and dark ink stays readable on it.
 	draw.Draw(dst, dst.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
 	draw.CatmullRom.Scale(dst, dst.Bounds(), img, b, draw.Over, nil)
+	// The full-size decoded image is no longer needed: the slot goes back
+	// before encoding and writing the (small) thumbnail.
+	<-s.decodeSem
 
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return "", err
