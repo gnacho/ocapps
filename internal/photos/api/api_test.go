@@ -30,6 +30,9 @@ type fakeProvider struct {
 	scans   []string
 	// spacePrefixes: webDavUrl path of each space id (folders by space)
 	spacePrefixes map[string]string
+	// subfolders: names ListSubfolders returns under the requested path
+	subfolders    []string
+	subfoldersErr error
 }
 
 func (f *fakeProvider) Touch(_ context.Context, u *auth.User, _ auth.Credential) {
@@ -57,6 +60,25 @@ func (f *fakeProvider) RequestScan(owner string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.scans = append(f.scans, owner)
+}
+func (f *fakeProvider) ListSubfolders(_ context.Context, _, spaceID, path string) (string, []string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.subfoldersErr != nil {
+		return "", nil, f.subfoldersErr
+	}
+	if spaceID == "" {
+		spaceID = "personal"
+	}
+	prefix := ""
+	if path != "" {
+		prefix = path + "/"
+	}
+	out := make([]string, 0, len(f.subfolders))
+	for _, name := range f.subfolders {
+		out = append(out, prefix+name)
+	}
+	return spaceID, out, nil
 }
 
 func newTestServer(t *testing.T) (*Server, *store.Store, *fakeProvider) {

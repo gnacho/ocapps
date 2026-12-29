@@ -113,21 +113,104 @@ type Space struct {
 //   - Sanity guard: if more than 50% of the PROPFINDs fail (and there were at
 //     least 10), it aborts as well with no soft-delete.
 func (s *Scanner) ScanSpace(ctx context.Context, owner string, space Space, root string) error {
+	return s.ScanTree(ctx, owner, space, []string{root}, nil)
+}
+
+// relToSpace returns the path of an href relative to a space root ("" for the
+// root itself), unescaped and without surrounding slashes. It is the form the
+// ignore list uses ("Fotos/Tapiz"), so an href can be compared against it
+// directly.
+func relToSpace(href, basePath string) string {
+	p, err := url.PathUnescape(href)
+	if err != nil {
+		p = href
+	}
+	base := strings.TrimRight(basePath, "/")
+	if p == base || p == base+"/" {
+		return ""
+	}
+	p = strings.TrimPrefix(p, base+"/")
+	return strings.Trim(p, "/")
+}
+
+// underAny reports whether p is one of the folders in set or lives inside one
+// of them. Checking the incremental prefixes of p is O(depth) map lookups
+// instead of comparing against every ignored folder on every directory.
+func underAny(p string, set map[string]bool) bool {
+	if len(set) == 0 || p == "" {
+		return false
+	}
+	for i := 0; ; {
+		if set[p[:i]] {
+			return true
+		}
+		j := strings.IndexByte(p[i:], '/')
+		if j < 0 {
+			break
+		}
+		i += j + 1
+	}
+	return set[p]
+}
+
+// ScanTree walks the space OF ONE OWNER from every root (for example "Fotos"
+// and "Familia", "" = the whole space) skipping the ignored folders (#187).
+// It is ScanSpace generalised: one root and no ignored folders is exactly what
+// ScanSpace does.
+//
+// The roots share the seen set and the soft-delete prefixes cover all of them,
+// which is what makes a list of roots one library: a photo that moved from one
+// root to another is not retired in between, and a row under any of them that
+// is not seen is retired (that is how an ignored folder disappears from the
+// gallery, and it comes back if the folder is removed from the ignore list).
+func (s *Scanner) ScanTree(ctx context.Context, owner string, space Space, roots []string, ignored []string) error {
 	start := time.Now()
 	webdavURL := space.WebDAVURL
-	queue := []string{root}
-	seen := map[string]bool{}
+	basePath := ""
+	if u, err := url.Parse(webdavURL); err == nil {
+		basePath = strings.TrimRight(u.Path, "/")
+	}
+	ignoredSet := make(map[string]bool, len(ignored))
+	for _, g := range ignored {
+		if g = strings.Trim(g, "/"); g != "" {
+			ignoredSet[g] = true
+		}
+	}
+	normalisedRoots := make([]string, 0, len(roots))
+	rootSeen := map[string]bool{}
+	for _, r := range roots {
+		r = strings.Trim(r, "/")
+		if rootSeen[r] {
+			continue
+		}
+		rootSeen[r] = true
+		if underAny(r, ignoredSet) {
+			s.log.Info("scan root ignored", "owner", owner, "space", space.Name, "root", r)
+			continue
+		}
+		normalisedRoots = append(normalisedRoots, r)
+	}
+	if len(normalisedRoots) == 0 {
+		return nil
+	}
+
+	queue := make([]string, 0, len(normalisedRoots))
 	var scanned, changed, attempts, failures, xmpApplied int
 	// Time spent in the two costs of a scan (issue #71): the DAV listings and
 	// the index writes. Without this, a scan that takes hours can only be
 	// guessed at.
 	var tPropfind, tUpsert time.Duration
 
-	// A space without the configured root folder (for example "Fotos" on a
-	// project space): the scan is skipped instead of walking nothing and
+	// A space without a configured root folder (for example "Fotos" on a
+	// project space): that root is skipped instead of walking nothing and
 	// soft-deleting the prefix of a folder that does not exist. Only the radix
-	// of the space is walked when root is empty.
-	if root != "" {
+	// of the space is walked when the root is empty. When no root is reachable
+	// the space is left untouched, exactly as one root used to be.
+	for _, root := range normalisedRoots {
+		if root == "" {
+			queue = append(queue, root)
+			continue
+		}
 		href, err := resolveHref(webdavURL, root)
 		if err != nil {
 			return err
@@ -143,9 +226,15 @@ func (s *Scanner) ScanSpace(ctx context.Context, owner string, space Space, root
 				return ctx.Err()
 			}
 			s.log.Info("space skipped: root folder not reachable", "owner", owner, "space", space.Name, "root", root, "err", err)
-			return nil
+			continue
 		}
+		queue = append(queue, root)
 	}
+	if len(queue) == 0 {
+		return nil
+	}
+
+	seen := map[string]bool{}
 
 	for len(queue) > 0 {
 		select {
@@ -186,6 +275,12 @@ func (s *Scanner) ScanSpace(ctx context.Context, owner string, space Space, root
 		sidecars := make(map[string]webdav.Entry)
 		for _, e := range entries {
 			if e.IsDir {
+				// An ignored folder is not enqueued: its files are never seen,
+				// so the soft-delete at the end retires their rows (or keeps
+				// them out on a first scan).
+				if underAny(relToSpace(e.Href, basePath), ignoredSet) {
+					continue
+				}
 				queue = append(queue, e.Href) // absolute href, resolveHref uses it as is
 				continue
 			}
@@ -240,12 +335,16 @@ func (s *Scanner) ScanSpace(ctx context.Context, owner string, space Space, root
 			owner, failures, attempts)
 	}
 
-	removed, err := s.store.SoftDeleteExcept(ctx, owner, scanPrefix(webdavURL, root), seen)
+	prefixes := make([]string, 0, len(normalisedRoots))
+	for _, root := range normalisedRoots {
+		prefixes = append(prefixes, scanPrefix(webdavURL, root))
+	}
+	removed, err := s.store.SoftDeleteExceptPrefixes(ctx, owner, prefixes, seen)
 	if err != nil {
 		return err
 	}
 	s.log.Info("scan completed",
-		"owner", owner, "space", space.Name, "scanned", scanned, "changed", changed, "removed", removed,
+		"owner", owner, "space", space.Name, "roots", normalisedRoots, "scanned", scanned, "changed", changed, "removed", removed,
 		"xmp", xmpApplied, "propfind", tPropfind.Round(time.Millisecond), "upsert", tUpsert.Round(time.Millisecond),
 		"duration", time.Since(start).Round(time.Second))
 	if changed > 0 || removed > 0 || xmpApplied > 0 {

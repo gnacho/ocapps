@@ -127,12 +127,12 @@ func TestMalformedBodyKeepsItsOwnMessage(t *testing.T) {
 }
 
 // TestSettingsBodyCapIsEnforced covers the one cap this module already had
-// (4 KB, since the settings endpoint was written) and which nothing was
+// (now 16 KB because it carries folder lists since #187) and which nothing was
 // checking. Found while auditing the others; a cap with no test is a cap that
 // can be removed by accident.
 func TestSettingsBodyCapIsEnforced(t *testing.T) {
 	s, _, _ := newTestServer(t)
-	over := `{"scanRoot":"` + strings.Repeat("A", 8<<10) + `"}`
+	over := `{"scanRoot":"` + strings.Repeat("A", 32<<10) + `"}`
 
 	rr := putSettingsBody(t, s.Handler(), over)
 	if rr.Code != http.StatusRequestEntityTooLarge {

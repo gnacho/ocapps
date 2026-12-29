@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -28,10 +29,94 @@ type OwnerSettings struct {
 	// report both values - a user who sees only the effective root cannot tell
 	// whether they chose it or inherited it.
 	ScanRoot string `json:"scanRoot"`
+	// ScanRoots is the multi-root list (#187). Empty means the owner has not
+	// chosen a list, so ScanRoot (or the deployment default) still applies.
+	ScanRoots []string `json:"scanRoots"`
+	// IgnoredFolders are folders under a root that the scan never walks,
+	// relative to the space ("Fotos/Tapiz"). Their assets are soft-deleted by
+	// the scan and come back if the folder is removed from the list.
+	IgnoredFolders []string `json:"ignoredFolders"`
 	// LastScanAt is nil until a scan completes for this owner. A failed scan
 	// does not write it on purpose: an old timestamp is a true statement about
 	// when the index was last known to be fresh.
 	LastScanAt *int64 `json:"lastScanAt"`
+}
+
+// NormaliseScanRoots cleans a list of folders with the same rules as a single
+// root. An empty string inside the list is rejected: a list that mixes
+// "Photos" with "" has no sensible meaning (is it "use the default" or "the
+// whole space"?). Empty list means "not configured" and comes back as nil.
+// Duplicates are dropped and the order is kept.
+func NormaliseScanRoots(vs []string) ([]string, error) {
+	if len(vs) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(vs))
+	seen := map[string]bool{}
+	for _, v := range vs {
+		if strings.TrimSpace(v) == "" {
+			return nil, fmt.Errorf("%w: empty folder in the folder list", ErrInvalidScanRoot)
+		}
+		clean, err := NormaliseScanRoot(v)
+		if err != nil {
+			return nil, err
+		}
+		if seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, clean)
+	}
+	return out, nil
+}
+
+// NormaliseIgnoredFolders cleans the ignore list. The whole space cannot be
+// ignored: an owner who wants nothing scanned clears the root list instead,
+// and accepting "/" here would turn the gallery empty in a way that looks like
+// a bug.
+func NormaliseIgnoredFolders(vs []string) ([]string, error) {
+	if len(vs) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(vs))
+	seen := map[string]bool{}
+	for _, v := range vs {
+		if strings.TrimSpace(v) == "" {
+			return nil, fmt.Errorf("%w: empty folder in the ignore list", ErrInvalidScanRoot)
+		}
+		clean, err := NormaliseScanRoot(v)
+		if err != nil {
+			return nil, err
+		}
+		if clean == WholeSpaceScanRoot {
+			return nil, fmt.Errorf("%w: the whole space cannot be ignored", ErrInvalidScanRoot)
+		}
+		if seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, clean)
+	}
+	return out, nil
+}
+
+// FolderUnderAnyRoot reports whether folder is strictly inside one of the
+// roots, which is what an ignored folder has to be. A folder equal to a root
+// is rejected: ignoring a root is expressed by removing it from the list,
+// where the settings screen can show it honestly.
+func FolderUnderAnyRoot(folder string, roots []string) bool {
+	for _, r := range roots {
+		if r == "" || r == WholeSpaceScanRoot {
+			return folder != r
+		}
+		if folder == r {
+			continue
+		}
+		if strings.HasPrefix(folder, r+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // NormaliseScanRoot cleans a user-supplied folder and rejects what cannot be
@@ -73,16 +158,52 @@ func NormaliseScanRoot(v string) (string, error) {
 // zero value, so callers do not have to special-case the first visit.
 func (s *Store) OwnerSettings(ctx context.Context, owner string) (OwnerSettings, error) {
 	var out OwnerSettings
+	var rootsJSON, ignoredJSON string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT scan_root, last_scan_at FROM owner_settings WHERE owner = ?`, owner,
-	).Scan(&out.ScanRoot, &out.LastScanAt)
+		`SELECT scan_root, scan_roots, ignored_folders, last_scan_at FROM owner_settings WHERE owner = ?`, owner,
+	).Scan(&out.ScanRoot, &rootsJSON, &ignoredJSON, &out.LastScanAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return OwnerSettings{}, nil
 	}
 	if err != nil {
 		return OwnerSettings{}, fmt.Errorf("read owner settings: %w", err)
 	}
+	if err := decodeFolderList(rootsJSON, &out.ScanRoots); err != nil {
+		return OwnerSettings{}, fmt.Errorf("read scan roots: %w", err)
+	}
+	if err := decodeFolderList(ignoredJSON, &out.IgnoredFolders); err != nil {
+		return OwnerSettings{}, fmt.Errorf("read ignored folders: %w", err)
+	}
 	return out, nil
+}
+
+// decodeFolderList parses a stored JSON array of paths; ” is an empty list.
+func decodeFolderList(raw string, out *[]string) error {
+	if strings.TrimSpace(raw) == "" {
+		*out = nil
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		*out = nil
+		return nil
+	}
+	*out = list
+	return nil
+}
+
+func encodeFolderList(list []string) (string, error) {
+	if len(list) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 // SetScanRoot stores the scan root of an owner, normalising it first. Storing
@@ -97,13 +218,83 @@ func (s *Store) SetScanRoot(ctx context.Context, owner, root string) (string, er
 		return "", err
 	}
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO owner_settings (owner, scan_root, updated_at) VALUES (?, ?, ?)
-		 ON CONFLICT(owner) DO UPDATE SET scan_root = excluded.scan_root, updated_at = excluded.updated_at`,
+		`INSERT INTO owner_settings (owner, scan_root, scan_roots, updated_at) VALUES (?, ?, '', ?)
+		 ON CONFLICT(owner) DO UPDATE SET scan_root = excluded.scan_root, scan_roots = '', updated_at = excluded.updated_at`,
 		owner, clean, time.Now().Unix())
 	if err != nil {
 		return "", fmt.Errorf("write scan root: %w", err)
 	}
 	return clean, nil
+}
+
+// SetScanRoots stores the multi-root list of an owner (#187). An empty list
+// clears it and, with it, the legacy single root: the owner asked to go back
+// to the deployment default, and keeping a stale scan_root would make the
+// settings screen report something the scan is not using.
+func (s *Store) SetScanRoots(ctx context.Context, owner string, roots []string) ([]string, error) {
+	if strings.TrimSpace(owner) == "" {
+		return nil, errors.New("scan roots without an owner")
+	}
+	clean, err := NormaliseScanRoots(roots)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := encodeFolderList(clean)
+	if err != nil {
+		return nil, err
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO owner_settings (owner, scan_root, scan_roots, updated_at) VALUES (?, '', ?, ?)
+		 ON CONFLICT(owner) DO UPDATE SET scan_root = '', scan_roots = excluded.scan_roots, updated_at = excluded.updated_at`,
+		owner, raw, time.Now().Unix())
+	if err != nil {
+		return nil, fmt.Errorf("write scan roots: %w", err)
+	}
+	return clean, nil
+}
+
+// SetIgnoredFolders stores the folders the scan must not walk (#187).
+func (s *Store) SetIgnoredFolders(ctx context.Context, owner string, ignored []string) ([]string, error) {
+	if strings.TrimSpace(owner) == "" {
+		return nil, errors.New("ignored folders without an owner")
+	}
+	clean, err := NormaliseIgnoredFolders(ignored)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := encodeFolderList(clean)
+	if err != nil {
+		return nil, err
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO owner_settings (owner, ignored_folders, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(owner) DO UPDATE SET ignored_folders = excluded.ignored_folders, updated_at = excluded.updated_at`,
+		owner, raw, time.Now().Unix())
+	if err != nil {
+		return nil, fmt.Errorf("write ignored folders: %w", err)
+	}
+	return clean, nil
+}
+
+// ScanRootsFor resolves what the scanner must walk for an owner: their own
+// list when they configured one, their legacy single root when they have one,
+// and the deployment default otherwise; plus the ignored folders. One function
+// so that the fallback cannot drift between the scheduler, the scanner and the
+// API that reports it.
+func (s *Store) ScanRootsFor(ctx context.Context, owner, deploymentDefault string) (roots []string, ignored []string, err error) {
+	st, err := s.OwnerSettings(ctx, owner)
+	if err != nil {
+		return nil, nil, err
+	}
+	switch {
+	case len(st.ScanRoots) > 0:
+		roots = st.ScanRoots
+	case st.ScanRoot != "":
+		roots = []string{st.ScanRoot}
+	default:
+		roots = []string{deploymentDefault}
+	}
+	return roots, st.IgnoredFolders, nil
 }
 
 // MarkScanned records that a scan completed for this owner. The scheduler
@@ -159,21 +350,36 @@ func (s *Store) ScanRootFor(ctx context.Context, owner, deploymentDefault string
 // (deleted_at = NULL), so moving the root back restores the library instead of
 // re-downloading and re-thumbnailing it.
 func (s *Store) SoftDeleteOutsideRoot(ctx context.Context, owner, spacePrefix, rootPrefix string) (int, error) {
+	return s.SoftDeleteOutsideRoots(ctx, owner, spacePrefix, []string{rootPrefix})
+}
+
+// SoftDeleteOutsideRoots is SoftDeleteOutsideRoot for a list of roots (#187):
+// a row of the space is kept when it sits under ANY of them and retired when
+// it sits under none. Every root prefix has to descend from the space prefix
+// for the same reason as the single-root case: one bad prefix would make the
+// whole space "outside" and wipe the gallery.
+func (s *Store) SoftDeleteOutsideRoots(ctx context.Context, owner, spacePrefix string, rootPrefixes []string) (int, error) {
 	if strings.TrimSpace(spacePrefix) == "" {
 		return 0, errors.New("soft-delete outside the root without a space prefix")
 	}
-	if rootPrefix == "" || !strings.HasPrefix(rootPrefix, spacePrefix) {
-		// A root prefix that does not descend from the space prefix would make
-		// every row of the space "outside the root" and wipe the whole space.
-		// Refusing is the only safe answer: the caller derived both from the
-		// same URL, so this means the caller is wrong.
-		return 0, fmt.Errorf("root prefix %q is not inside space prefix %q", rootPrefix, spacePrefix)
+	if len(rootPrefixes) == 0 {
+		return 0, errors.New("soft-delete outside the root without a root prefix")
 	}
-	if rootPrefix == spacePrefix {
-		// Scanning the whole space: nothing in it can be outside the root.
-		// This is a shortcut and not a safeguard - the loop below reaches the
-		// same answer, as mutation testing confirmed - but it keeps the
-		// whole-space case from depending on a prefix comparison at all.
+	wholeSpace := false
+	for _, rootPrefix := range rootPrefixes {
+		if rootPrefix == "" || !strings.HasPrefix(rootPrefix, spacePrefix) {
+			// A root prefix that does not descend from the space prefix would
+			// make every row of the space "outside the root" and wipe the
+			// whole space. Refusing is the only safe answer: the caller
+			// derived both from the same URL, so this means the caller is wrong.
+			return 0, fmt.Errorf("root prefix %q is not inside space prefix %q", rootPrefix, spacePrefix)
+		}
+		if rootPrefix == spacePrefix {
+			// Scanning the whole space: nothing in it can be outside the roots.
+			wholeSpace = true
+		}
+	}
+	if wholeSpace {
 		return 0, nil
 	}
 	rows, err := s.db.QueryContext(ctx,
@@ -189,7 +395,17 @@ func (s *Store) SoftDeleteOutsideRoot(ctx context.Context, owner, spacePrefix, r
 			_ = rows.Close()
 			return 0, err
 		}
-		if strings.HasPrefix(path, spacePrefix) && !strings.HasPrefix(path, rootPrefix) {
+		if !strings.HasPrefix(path, spacePrefix) {
+			continue
+		}
+		inside := false
+		for _, rootPrefix := range rootPrefixes {
+			if strings.HasPrefix(path, rootPrefix) {
+				inside = true
+				break
+			}
+		}
+		if !inside {
 			stale = append(stale, id)
 		}
 	}

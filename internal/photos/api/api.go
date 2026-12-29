@@ -93,6 +93,11 @@ type SessionProvider interface {
 	LegacyOwner(ctx context.Context) (string, error)
 	// RequestScan enqueues a scan of the owner of the request only.
 	RequestScan(owner string)
+	// ListSubfolders lists the direct subfolders of a folder inside a space of
+	// the owner ("" = the personal space, "" path = the space root). It goes
+	// to the server, not to the index: a folder not scanned yet has no rows
+	// there, and picking it is what the settings screen is for.
+	ListSubfolders(ctx context.Context, owner, spaceID, path string) (space string, folders []string, err error)
 }
 
 // ownerKey is the private key of the owner in the request context (H8).
@@ -202,6 +207,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE "+PublicPrefix+"/api/albums/{id}/assets/{assetId}", s.removeFromAlbum)
 	mux.HandleFunc("GET "+PublicPrefix+"/api/settings", s.getSettings)
 	mux.HandleFunc("PUT "+PublicPrefix+"/api/settings", s.putSettings)
+	mux.HandleFunc("GET "+PublicPrefix+"/api/settings/folders", s.settingsFolders)
 	mux.HandleFunc("POST "+PublicPrefix+"/api/admin/rescan", s.rescan)
 	mux.HandleFunc("POST "+PublicPrefix+"/api/admin/exif", s.exifBacklog)
 	// Invalidation channel (SSE): the client stops asking every N seconds and

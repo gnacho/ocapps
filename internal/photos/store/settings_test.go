@@ -271,3 +271,170 @@ func TestSoftDeleteOutsideRootGuards(t *testing.T) {
 		t.Errorf("bob has %d live assets, want 1: a purge is per owner", len(rows))
 	}
 }
+
+func TestScanRootsAndIgnoredFoldersStore(t *testing.T) {
+	st := openStore(t)
+	ctx := context.Background()
+
+	roots, err := st.SetScanRoots(ctx, "alice", []string{"/Fotos/", "Familia", "Fotos"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(roots) != 2 || roots[0] != "Fotos" || roots[1] != "Familia" {
+		t.Errorf("SetScanRoots = %v, want [Fotos Familia] normalised and deduplicated", roots)
+	}
+	ignored, err := st.SetIgnoredFolders(ctx, "alice", []string{"Fotos/Tapiz", "/Fotos/Tapiz/", "Fotos/WhatsApp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ignored) != 2 || ignored[0] != "Fotos/Tapiz" || ignored[1] != "Fotos/WhatsApp" {
+		t.Errorf("SetIgnoredFolders = %v, want the two normalised folders", ignored)
+	}
+
+	got, err := st.OwnerSettings(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.ScanRoots) != 2 || len(got.IgnoredFolders) != 2 {
+		t.Errorf("stored %+v, want both lists", got)
+	}
+	resolved, ign, err := st.ScanRootsFor(ctx, "alice", "Default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resolved) != 2 || resolved[0] != "Fotos" || len(ign) != 2 {
+		t.Errorf("ScanRootsFor = %v / %v, want the stored lists", resolved, ign)
+	}
+
+	// The legacy single root wins when no list is configured, and storing a
+	// list clears it so that the two can never disagree about what is scanned.
+	if _, err := st.SetScanRoot(ctx, "alice", "Camera"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.OwnerSettings(ctx, "alice")
+	if got.ScanRoot != "Camera" || len(got.ScanRoots) != 0 {
+		t.Errorf("after SetScanRoot: %+v, want scanRoot Camera and no list", got)
+	}
+	if resolved, _, _ = st.ScanRootsFor(ctx, "alice", "Default"); len(resolved) != 1 || resolved[0] != "Camera" {
+		t.Errorf("ScanRootsFor = %v, want [Camera]", resolved)
+	}
+
+	// An empty list clears both and goes back to the deployment default.
+	if _, err := st.SetScanRoots(ctx, "alice", nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.OwnerSettings(ctx, "alice")
+	if got.ScanRoot != "" || len(got.ScanRoots) != 0 {
+		t.Errorf("after clearing: %+v, want the default in charge", got)
+	}
+	if resolved, _, _ = st.ScanRootsFor(ctx, "alice", "Default"); len(resolved) != 1 || resolved[0] != "Default" {
+		t.Errorf("ScanRootsFor = %v, want [Default]", resolved)
+	}
+}
+
+func TestNormaliseFoldersListsReject(t *testing.T) {
+	if _, err := NormaliseScanRoots([]string{"Fotos", ""}); !errors.Is(err, ErrInvalidScanRoot) {
+		t.Errorf("an empty folder in the root list must be rejected, got %v", err)
+	}
+	if _, err := NormaliseScanRoots([]string{"Fotos/../etc"}); !errors.Is(err, ErrInvalidScanRoot) {
+		t.Errorf("a climbing root must be rejected, got %v", err)
+	}
+	if _, err := NormaliseIgnoredFolders([]string{"/"}); !errors.Is(err, ErrInvalidScanRoot) {
+		t.Errorf("ignoring the whole space must be rejected, got %v", err)
+	}
+	if _, err := NormaliseIgnoredFolders([]string{" "}); !errors.Is(err, ErrInvalidScanRoot) {
+		t.Errorf("an empty ignored folder must be rejected, got %v", err)
+	}
+	if got, err := NormaliseScanRoots(nil); err != nil || got != nil {
+		t.Errorf("NormaliseScanRoots(nil) = %v, %v, want nil", got, err)
+	}
+}
+
+func TestFolderUnderAnyRoot(t *testing.T) {
+	for _, tc := range []struct {
+		folder string
+		roots  []string
+		want   bool
+	}{
+		{"Fotos/Tapiz", []string{"Fotos"}, true},
+		{"Fotos/2024/Tapiz", []string{"Fotos", "Familia"}, true},
+		{"Fotos2/Tapiz", []string{"Fotos"}, false},
+		{"Fotos", []string{"Fotos"}, false},
+		{"Familia/Sub", []string{"Fotos", "Familia"}, true},
+		{"Camera/Sub", []string{"/"}, true},
+		{"Camera/Sub", []string{""}, true},
+		{"Camera/Sub", []string{"Fotos"}, false},
+	} {
+		if got := FolderUnderAnyRoot(tc.folder, tc.roots); got != tc.want {
+			t.Errorf("FolderUnderAnyRoot(%q, %v) = %v, want %v", tc.folder, tc.roots, got, tc.want)
+		}
+	}
+}
+
+func TestSoftDeleteOutsideRootsKeepsAnyRoot(t *testing.T) {
+	st := openStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	space := Space{ID: "p1", Name: "Personal", Type: "personal"}
+	for i, path := range []string{
+		"/dav/spaces/s$p1/Fotos/a.jpg",
+		"/dav/spaces/s$p1/Familia/b.jpg",
+		"/dav/spaces/s$p1/gestion/c.jpg",
+	} {
+		if _, _, err := st.UpsertInSpace(ctx, "alice", path, string(rune('a'+i)), path, "image", now, 100, space); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := st.SoftDeleteOutsideRoots(ctx, "alice", "/dav/spaces/s$p1/", []string{
+		"/dav/spaces/s$p1/Fotos/", "/dav/spaces/s$p1/Familia/",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("retired %d rows, want 1 (gestion)", n)
+	}
+	rows, err := st.AssetsPage(ctx, "alice", 1<<62-1, 1<<62-1, 10, false, false, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Errorf("live assets = %d, want 2 (Fotos and Familia)", len(rows))
+	}
+	// A bad prefix in the list refuses the whole operation.
+	if _, err := st.SoftDeleteOutsideRoots(ctx, "alice", "/dav/spaces/s$p1/", []string{"/dav/spaces/s$p1/Fotos/", "/other/X/"}); err == nil {
+		t.Error("a root prefix outside the space must be refused")
+	}
+	if _, err := st.SoftDeleteOutsideRoots(ctx, "alice", "/dav/spaces/s$p1/", nil); err == nil {
+		t.Error("an empty root list must be refused")
+	}
+}
+
+func TestSoftDeleteExceptPrefixes(t *testing.T) {
+	st := openStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	space := Space{ID: "p1", Name: "Personal", Type: "personal"}
+	for i, path := range []string{
+		"/dav/spaces/s$p1/Fotos/a.jpg",
+		"/dav/spaces/s$p1/Fotos/old.jpg",
+		"/dav/spaces/s$p1/Familia/b.jpg",
+		"/dav/spaces/s$p1/Camera/c.jpg",
+	} {
+		if _, _, err := st.UpsertInSpace(ctx, "alice", path, "e"+string(rune('0'+i)), path, "image", now, 100, space); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[string]bool{"e0": true, "e2": true}
+	n, err := st.SoftDeleteExceptPrefixes(ctx, "alice", []string{"/dav/spaces/s$p1/Fotos/", "/dav/spaces/s$p1/Familia/"}, seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("retired %d rows, want 1 (Fotos/old.jpg)", n)
+	}
+	rows, _ := st.AssetsPage(ctx, "alice", 1<<62-1, 1<<62-1, 10, false, false, "", "")
+	if len(rows) != 3 {
+		t.Errorf("live assets = %d, want 3: Camera is outside every scanned prefix", len(rows))
+	}
+}
