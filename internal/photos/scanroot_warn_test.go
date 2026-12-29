@@ -77,7 +77,7 @@ func TestRetiringTheOldLibraryWarns(t *testing.T) {
 	}
 	// The three facts that turn the line into a diagnosis: which setting did
 	// it, how much went, and how much is left.
-	for _, want := range []string{"root=Camera", "removed=1", "remaining=1"} {
+	for _, want := range []string{"roots=[Camera]", "removed=1", "remaining=1"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the warning does not state %q: %s", want, out)
 		}

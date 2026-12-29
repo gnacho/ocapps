@@ -419,6 +419,15 @@ func (s *Store) SoftDeleteLostSpaces(ctx context.Context, owner string, visible 
 // what lives outside it (issue #36: a non-existent root left the owner index at
 // zero because the soft-delete was global to the owner).
 func (s *Store) SoftDeleteExcept(ctx context.Context, owner, prefix string, seen map[string]bool) (int, error) {
+	return s.SoftDeleteExceptPrefixes(ctx, owner, []string{prefix}, seen)
+}
+
+// SoftDeleteExceptPrefixes is SoftDeleteExcept for several prefixes (#187):
+// the rows that fall under ANY of them and whose etag is not in seen are
+// retired. An empty prefix covers the whole owner (the old whole-space scan);
+// rows outside every prefix are never touched, so scanning "Fotos" and
+// "Familia" cannot delete what lives in "Camera".
+func (s *Store) SoftDeleteExceptPrefixes(ctx context.Context, owner string, prefixes []string, seen map[string]bool) (int, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, path, etag FROM assets WHERE owner = ? AND deleted_at IS NULL`, owner)
 	if err != nil {
@@ -432,7 +441,14 @@ func (s *Store) SoftDeleteExcept(ctx context.Context, owner, prefix string, seen
 			_ = rows.Close()
 			return 0, err
 		}
-		if prefix != "" && !strings.HasPrefix(path, prefix) {
+		covered := false
+		for _, prefix := range prefixes {
+			if prefix == "" || strings.HasPrefix(path, prefix) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
 			continue
 		}
 		if !seen[etag] {

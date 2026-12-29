@@ -224,9 +224,9 @@ func (s *scheduler) scanOne(ctx context.Context, owner string) {
 	// that keeps using the old value would silently contradict what the
 	// settings screen reports. A read failure is not a reason to walk the
 	// wrong tree, so the pass is abandoned and retried on the next activity.
-	root, err := s.st.ScanRootFor(ctx, owner, s.defaultRoot)
+	roots, ignored, err := s.st.ScanRootsFor(ctx, owner, s.defaultRoot)
 	if err != nil {
-		s.log.Error("scan: scan root not readable", "owner", owner, "err", err)
+		s.log.Error("scan: scan roots not readable", "owner", owner, "err", err)
 		return
 	}
 
@@ -236,7 +236,7 @@ func (s *scheduler) scanOne(ctx context.Context, owner string) {
 		space := index.Space{ID: d.ID, Name: d.Name, Type: d.DriveType, WebDAVURL: d.WebDAVURL}
 		ssctx, cancel := context.WithTimeout(ctx, deadline)
 		started := time.Now()
-		err := scanner.ScanSpace(ssctx, owner, space, root)
+		err := scanner.ScanTree(ssctx, owner, space, roots, ignored)
 		cancel()
 		if err != nil {
 			if errors.Is(err, webdav.ErrUnauthorized) {
@@ -259,8 +259,12 @@ func (s *scheduler) scanOne(ctx context.Context, owner string) {
 		//
 		// Only after a space finished without error, and scoped to that space,
 		// so a partial pass cannot retire rows it simply did not reach.
-		if n, err := s.st.SoftDeleteOutsideRoot(ctx, owner,
-			index.ScanPrefix(space.WebDAVURL, ""), index.ScanPrefix(space.WebDAVURL, root)); err != nil {
+		rootPrefixes := make([]string, 0, len(roots))
+		for _, root := range roots {
+			rootPrefixes = append(rootPrefixes, index.ScanPrefix(space.WebDAVURL, root))
+		}
+		if n, err := s.st.SoftDeleteOutsideRoots(ctx, owner,
+			index.ScanPrefix(space.WebDAVURL, ""), rootPrefixes); err != nil {
 			s.log.Error("scan: leftovers of a previous root not retired", "owner", owner, "space", d.Name, "err", err)
 		} else if n > 0 {
 			// WARN, not INFO (#157). This is the only trace of a library going
@@ -271,7 +275,7 @@ func (s *scheduler) scanOne(ctx context.Context, owner string) {
 			// client and cost three days. `journalctl -p warning` has to find
 			// it.
 			s.log.Warn("scan: rows outside the scan root retired",
-				"owner", owner, "space", d.Name, "root", root,
+				"owner", owner, "space", d.Name, "roots", roots,
 				"removed", n, "remaining", s.liveCount(ctx, owner),
 				"hint", "they come back if the scan root is widened again")
 			s.publishIndexChange(owner)

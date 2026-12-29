@@ -261,3 +261,156 @@ func TestSettingsRequireAuth(t *testing.T) {
 		t.Errorf("GET without the public prefix = %d, want 404", rr.Code)
 	}
 }
+
+// TestPutSettingsRootsAndIgnored (#187): the multi-root list and the ignore
+// list are stored together, reported back, and queue a scan.
+func TestPutSettingsRootsAndIgnored(t *testing.T) {
+	s, st, fp := newTestServer(t)
+	s.cfg.DefaultScanRoot = "Fotos"
+
+	rr := putSettingsBody(t, s.Handler(), `{"scanRoots":["/Fotos/","Familia","Fotos"],"ignoredFolders":["Fotos/Tapiz"]}`)
+	if rr.Code != 200 {
+		t.Fatalf("PUT = %d: %s", rr.Code, rr.Body.String())
+	}
+	got := decodeSettings(t, rr)
+	if len(got.ScanRoots) != 2 || got.ScanRoots[0] != "Fotos" || got.ScanRoots[1] != "Familia" {
+		t.Errorf("scanRoots = %v, want [Fotos Familia]", got.ScanRoots)
+	}
+	if len(got.EffectiveScanRoots) != 2 || got.EffectiveScanRoot != "Fotos" {
+		t.Errorf("effective = %v / %q", got.EffectiveScanRoots, got.EffectiveScanRoot)
+	}
+	if len(got.IgnoredFolders) != 1 || got.IgnoredFolders[0] != "Fotos/Tapiz" {
+		t.Errorf("ignoredFolders = %v, want [Fotos/Tapiz]", got.IgnoredFolders)
+	}
+	stored, err := st.OwnerSettings(context.Background(), "legacy-owner")
+	if err != nil || len(stored.ScanRoots) != 2 || len(stored.IgnoredFolders) != 1 {
+		t.Errorf("stored %+v (%v)", stored, err)
+	}
+	fp.mu.Lock()
+	scans := append([]string(nil), fp.scans...)
+	fp.mu.Unlock()
+	if len(scans) != 1 {
+		t.Errorf("scans = %v, want one", scans)
+	}
+
+	// Saving the same thing again queues nothing.
+	if rr := putSettingsBody(t, s.Handler(), `{"scanRoots":["Fotos","Familia"],"ignoredFolders":["Fotos/Tapiz"]}`); rr.Code != 200 {
+		t.Fatalf("second PUT = %d: %s", rr.Code, rr.Body.String())
+	}
+	fp.mu.Lock()
+	n := len(fp.scans)
+	fp.mu.Unlock()
+	if n != 1 {
+		t.Errorf("scans = %d after an unchanged save, want 1", n)
+	}
+
+	// GET reports the same lists.
+	rr = do(t, s.Handler(), "GET", PublicPrefix+"/api/settings", "Bearer test-token")
+	got = decodeSettings(t, rr)
+	if len(got.ScanRoots) != 2 || len(got.IgnoredFolders) != 1 {
+		t.Errorf("GET = %+v, want both lists", got)
+	}
+
+	// An empty list goes back to the deployment default.
+	rr = putSettingsBody(t, s.Handler(), `{"scanRoots":[]}`)
+	if rr.Code != 200 {
+		t.Fatalf("clearing roots = %d: %s", rr.Code, rr.Body.String())
+	}
+	got = decodeSettings(t, rr)
+	if len(got.ScanRoots) != 0 || got.EffectiveScanRoot != "Fotos" || len(got.EffectiveScanRoots) != 1 || got.EffectiveScanRoots[0] != "Fotos" {
+		t.Errorf("after clearing = %+v, want the deployment default", got)
+	}
+}
+
+func TestPutSettingsValidatesRootsAndIgnored(t *testing.T) {
+	s, st, fp := newTestServer(t)
+	s.cfg.DefaultScanRoot = "Fotos"
+	s.SetRootChecker(func(_ context.Context, _, root string) (bool, error) {
+		return root == "Fotos" || root == "Familia", nil
+	})
+
+	// An ignored folder outside every scanned root.
+	rr := putSettingsBody(t, s.Handler(), `{"scanRoots":["Fotos"],"ignoredFolders":["Camera/Tapiz"]}`)
+	if rr.Code != 400 || !strings.Contains(rr.Body.String(), "Camera/Tapiz") {
+		t.Fatalf("ignored outside roots = %d %q, want 400 naming it", rr.Code, rr.Body.String())
+	}
+	if stored, _ := st.OwnerSettings(context.Background(), "legacy-owner"); len(stored.ScanRoots) != 0 || len(stored.IgnoredFolders) != 0 {
+		t.Errorf("a rejected PUT stored something: %+v", stored)
+	}
+
+	// Ignoring a root itself is refused: that is expressed by removing it.
+	if rr := putSettingsBody(t, s.Handler(), `{"scanRoots":["Fotos"],"ignoredFolders":["Fotos"]}`); rr.Code != 400 {
+		t.Fatalf("ignoring a root = %d %q, want 400", rr.Code, rr.Body.String())
+	}
+
+	// Every root in the list is checked; one missing rejects the whole list.
+	rr = putSettingsBody(t, s.Handler(), `{"scanRoots":["Fotos","NoExiste"]}`)
+	if rr.Code != 400 || !strings.Contains(rr.Body.String(), "NoExiste") {
+		t.Fatalf("missing root in list = %d %q, want 400 naming it", rr.Code, rr.Body.String())
+	}
+	if stored, _ := st.OwnerSettings(context.Background(), "legacy-owner"); len(stored.ScanRoots) != 0 {
+		t.Errorf("a list with a missing root was stored: %v", stored.ScanRoots)
+	}
+
+	// The two ways of naming the roots cannot be mixed.
+	if rr := putSettingsBody(t, s.Handler(), `{"scanRoot":"Fotos","scanRoots":["Fotos"]}`); rr.Code != 400 {
+		t.Fatalf("both root fields = %d, want 400", rr.Code)
+	}
+
+	// Clearing the roots makes the default apply, so an ignored folder under
+	// the default is accepted even though the list is empty.
+	if rr := putSettingsBody(t, s.Handler(), `{"ignoredFolders":[]}`); rr.Code != 200 {
+		t.Fatalf("empty ignored list = %d: %s", rr.Code, rr.Body.String())
+	}
+	fp.mu.Lock()
+	scans := len(fp.scans)
+	fp.mu.Unlock()
+	if scans != 0 {
+		t.Errorf("rejected PUTs queued %d scans", scans)
+	}
+}
+
+func TestSettingsFoldersEndpoint(t *testing.T) {
+	s, _, fp := newTestServer(t)
+	fp.subfolders = []string{"2024", "Tapiz"}
+
+	rr := do(t, s.Handler(), "GET", PublicPrefix+"/api/settings/folders?path=Fotos", "Bearer test-token")
+	if rr.Code != 200 {
+		t.Fatalf("GET folders = %d: %s", rr.Code, rr.Body.String())
+	}
+	var body struct {
+		Path    string   `json:"path"`
+		Space   string   `json:"space"`
+		Folders []string `json:"folders"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Path != "Fotos" || len(body.Folders) != 2 || body.Folders[0] != "Fotos/2024" {
+		t.Errorf("body = %+v", body)
+	}
+	if body.Space != "personal" {
+		t.Errorf("space = %q, want personal", body.Space)
+	}
+
+	// The root of the space is an empty path and "/" is the same thing.
+	rr = do(t, s.Handler(), "GET", PublicPrefix+"/api/settings/folders?path=/", "Bearer test-token")
+	if rr.Code != 200 {
+		t.Fatalf("GET folders at / = %d: %s", rr.Code, rr.Body.String())
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &body)
+	if body.Path != "" || len(body.Folders) != 2 || body.Folders[0] != "2024" {
+		t.Errorf("body at / = %+v, want the folders at the space root", body)
+	}
+
+	// Path traversal is refused before reaching the DAV.
+	if rr := do(t, s.Handler(), "GET", PublicPrefix+"/api/settings/folders?path=../etc", "Bearer test-token"); rr.Code != 400 {
+		t.Fatalf("traversal = %d, want 400", rr.Code)
+	}
+
+	// A DAV failure is a 503, not an empty listing that looks like "no folders".
+	fp.subfoldersErr = errors.New("boom")
+	if rr := do(t, s.Handler(), "GET", PublicPrefix+"/api/settings/folders?path=Fotos", "Bearer test-token"); rr.Code != 503 {
+		t.Fatalf("failing listing = %d, want 503: %s", rr.Code, rr.Body.String())
+	}
+}

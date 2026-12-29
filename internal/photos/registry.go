@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"path"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -311,6 +313,92 @@ func (r *registry) SpacePrefixOf(ctx context.Context, owner, spaceID string) str
 		}
 	}
 	return ""
+}
+
+// ListSubfolders lists the direct subfolders of path inside the owner's space
+// ("" = personal, or the space id asked for) straight from WebDAV (#187). It
+// is a PROPFIND depth 1, not a query on the index: the settings screen has to
+// offer folders that have never been scanned, and it also has to offer the
+// folders the user wants to ignore, which by definition are not indexed.
+func (r *registry) ListSubfolders(ctx context.Context, owner, spaceID, folder string) (string, []string, error) {
+	sess := r.get(owner)
+	if sess == nil || sess.dav == nil {
+		return "", nil, errors.New("no active session for this owner")
+	}
+	sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	drives, err := r.listDrives(sctx, sess, owner)
+	if err != nil {
+		return spaceID, nil, err
+	}
+	var d *webdav.Drive
+	for i := range drives {
+		if spaceID != "" {
+			if drives[i].ID == spaceID {
+				d = &drives[i]
+				break
+			}
+			continue
+		}
+		if drives[i].DriveType == "personal" && drives[i].WebDAVURL != "" {
+			d = &drives[i]
+			break
+		}
+	}
+	if d == nil && spaceID == "" {
+		for i := range drives {
+			if drives[i].WebDAVURL != "" {
+				d = &drives[i]
+				break
+			}
+		}
+	}
+	if d == nil || d.WebDAVURL == "" {
+		return spaceID, nil, fmt.Errorf("space %q not available", spaceID)
+	}
+	u, err := url.Parse(d.WebDAVURL)
+	if err != nil {
+		return d.ID, nil, err
+	}
+	base := strings.TrimRight(u.Path, "/")
+	rel := strings.Trim(folder, "/")
+	href := base + "/"
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == "" {
+			continue
+		}
+		href += url.PathEscape(seg) + "/"
+	}
+	entries, err := sess.dav.Propfind(sctx, href, 1)
+	if err != nil {
+		return d.ID, nil, err
+	}
+	hrefTrim := strings.TrimRight(href, "/")
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir {
+			continue
+		}
+		p, err := url.PathUnescape(e.Href)
+		if err != nil {
+			p = e.Href
+		}
+		trimmed := strings.TrimRight(p, "/")
+		if trimmed == hrefTrim {
+			continue // the folder itself, present in every depth-1 listing
+		}
+		name := path.Base(trimmed)
+		if name == "" || name == "." || name == "/" {
+			continue
+		}
+		if rel == "" {
+			out = append(out, name)
+		} else {
+			out = append(out, rel+"/"+name)
+		}
+	}
+	sort.Strings(out)
+	return d.ID, out, nil
 }
 
 // LegacyOwner resolves the oc_id of the legacy user OCAPPS_PHOTOS_USER with its

@@ -476,3 +476,68 @@ func TestScanDoesNotRevisitAFolderWithEscapedName(t *testing.T) {
 		t.Errorf("assets = %v, want 1", stats["assets"])
 	}
 }
+
+// TestScanTreeMultipleRootsAndIgnored (#187): two roots are one library, an
+// ignored folder is never walked and its rows are retired, and a folder
+// outside every root is left alone.
+func TestScanTreeMultipleRootsAndIgnored(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/test.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	ctx := context.Background()
+
+	dirs := map[string]string{
+		"/dav/spaces/x/Fotos/":       multistatus("/dav/spaces/x/Fotos/", "/dav/spaces/x/Fotos/a.jpg", "/dav/spaces/x/Fotos/Tapiz/", "/dav/spaces/x/Fotos/2024/"),
+		"/dav/spaces/x/Fotos/Tapiz/": multistatus("/dav/spaces/x/Fotos/Tapiz/", "/dav/spaces/x/Fotos/Tapiz/x.jpg"),
+		"/dav/spaces/x/Fotos/2024/":  multistatus("/dav/spaces/x/Fotos/2024/", "/dav/spaces/x/Fotos/2024/b.jpg"),
+		"/dav/spaces/x/Familia/":     multistatus("/dav/spaces/x/Familia/", "/dav/spaces/x/Familia/c.jpg"),
+		"/dav/spaces/x/Camera/":      multistatus("/dav/spaces/x/Camera/", "/dav/spaces/x/Camera/d.jpg"),
+	}
+	asked := map[string]bool{}
+	srv := davFake(t, func(path string) (int, string) {
+		asked[path] = true
+		if body, ok := dirs[path]; ok {
+			return http.StatusMultiStatus, body
+		}
+		return http.StatusNotFound, ""
+	})
+	st2 := st
+	sc := newTestScanner(t, srv, st2)
+	space := Space{ID: "x", Name: "x", WebDAVURL: srv.URL + "/dav/spaces/x"}
+
+	// A first pass with only "Fotos" indexes also the ignored folder, so the
+	// second pass has something to retire.
+	if err := sc.ScanTree(ctx, "alice", space, []string{"Fotos"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	stats, _ := st.Stats(ctx, "alice")
+	if stats["assets"].(int64) != 3 { // a, Tapiz/x, 2024/b
+		t.Fatalf("first pass indexed %d assets, want 3", stats["assets"])
+	}
+
+	asked = map[string]bool{}
+	if err := sc.ScanTree(ctx, "alice", space, []string{"Fotos", "Familia"}, []string{"Fotos/Tapiz"}); err != nil {
+		t.Fatal(err)
+	}
+	if asked["/dav/spaces/x/Fotos/Tapiz/"] {
+		t.Error("the ignored folder was walked: the PROPFIND is wasted and its files are seen")
+	}
+	if asked["/dav/spaces/x/Camera/"] {
+		t.Error("Camera is outside every root and was walked")
+	}
+	rows, _ := st.AssetsPage(ctx, "alice", 1<<62-1, 1<<62-1, 20, false, false, "", "")
+	live := map[string]bool{}
+	for _, a := range rows {
+		live[a.Path] = true
+	}
+	for _, want := range []string{"/dav/spaces/x/Fotos/a.jpg", "/dav/spaces/x/Fotos/2024/b.jpg", "/dav/spaces/x/Familia/c.jpg"} {
+		if !live[want] {
+			t.Errorf("%s is missing from the index", want)
+		}
+	}
+	if len(rows) != 3 {
+		t.Errorf("live assets = %v, want the 3 under the roots minus the ignored one", live)
+	}
+}
