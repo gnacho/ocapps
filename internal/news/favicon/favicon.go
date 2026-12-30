@@ -22,7 +22,9 @@ import (
 const (
 	maxFaviconBytes = 512 << 10 // 512 KB
 	fetchTimeout    = 10 * time.Second
-	userAgent       = "ocnews/0.5 (https://github.com/gnacho/ocnews)"
+	// Some WordPress/Cloudflare sites answer 403 to the ocnews UA; a browser-like
+	// one gets their favicon (#184).
+	userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
 type Cache struct {
@@ -31,11 +33,15 @@ type Cache struct {
 	log    *slog.Logger
 }
 
-func NewCache(dir string, log *slog.Logger) (*Cache, error) {
+func NewCache(dir string, log *slog.Logger, client ...*http.Client) (*Cache, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create favicons cache: %w", err)
 	}
-	return &Cache{dir: dir, client: netguard.Client(fetchTimeout), log: log}, nil
+	hc := netguard.Client(fetchTimeout)
+	if len(client) > 0 && client[0] != nil {
+		hc = client[0]
+	}
+	return &Cache{dir: dir, client: hc, log: log}, nil
 }
 
 // Hash returns the hex md5 of a feed URL (endpoint identifier).
