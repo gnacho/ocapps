@@ -161,6 +161,7 @@ type userSettings struct {
 	ReaderFontSize  string `json:"readerFontSize"`  // px, empty = 15
 	NtfyTopic       string `json:"ntfyTopic"`       // user ntfy topic, empty = global/off
 	LinkHygiene     string `json:"linkHygiene"`     // off|clean, empty = clean
+	FetchFullText   bool   `json:"fetchFullText"`   // fetch the full article when it opens
 }
 
 func (s *Server) mySettings(w http.ResponseWriter, r *http.Request) {
@@ -172,6 +173,7 @@ func (s *Server) mySettings(w http.ResponseWriter, r *http.Request) {
 	fontSize, _ := s.store.GetUserSetting(u.ID, "reader_font_size")
 	ntfy, _ := s.store.GetUserSetting(u.ID, "ntfy_topic")
 	hygiene, _ := s.store.GetUserSetting(u.ID, "link_hygiene")
+	fullText, _ := s.store.GetUserSetting(u.ID, "fetch_full_text")
 	if theme == "" {
 		theme = "system"
 	}
@@ -191,7 +193,7 @@ func (s *Server) mySettings(w http.ResponseWriter, r *http.Request) {
 	} else {
 		hygiene = string(privacy.LevelClean)
 	}
-	writeJSON(w, http.StatusOK, userSettings{theme, width, interval, font, fontSize, ntfy, hygiene})
+	writeJSON(w, http.StatusOK, userSettings{theme, width, interval, font, fontSize, ntfy, hygiene, fullText == "1"})
 }
 
 func (s *Server) updateMySettings(w http.ResponseWriter, r *http.Request) {
@@ -203,6 +205,7 @@ func (s *Server) updateMySettings(w http.ResponseWriter, r *http.Request) {
 		ReaderFontSize  *string `json:"readerFontSize"`
 		NtfyTopic       *string `json:"ntfyTopic"`
 		LinkHygiene     *string `json:"linkHygiene"`
+		FetchFullText   *bool   `json:"fetchFullText"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		errorStatus(w, r, http.StatusUnprocessableEntity, "invalid_body")
@@ -301,6 +304,16 @@ func (s *Server) updateMySettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := s.store.SetUserSetting(u.ID, "ntfy_topic", v); err != nil {
 			s.logError(w, r, "store ntfy topic", err)
+			return
+		}
+	}
+	if body.FetchFullText != nil {
+		v := ""
+		if *body.FetchFullText {
+			v = "1"
+		}
+		if err := s.store.SetUserSetting(u.ID, "fetch_full_text", v); err != nil {
+			s.logError(w, r, "store fetch full text", err)
 			return
 		}
 	}

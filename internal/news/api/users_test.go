@@ -122,3 +122,46 @@ func TestRefreshEndpoint(t *testing.T) {
 		t.Fatalf("expected 1 new fetch, I have %d", ff.fetches-before)
 	}
 }
+
+// TestFetchFullTextSetting: the global full-article setting persists in
+// user_settings via /api/me/settings and comes back as a boolean.
+func TestFetchFullTextSetting(t *testing.T) {
+	e := newTestEnv(t, &fakeFetcher{})
+	var got struct {
+		FetchFullText bool `json:"fetchFullText"`
+	}
+	code, body := e.do(t, "GET", "/api/me/settings", e.user, e.pass, nil)
+	if code != 200 {
+		t.Fatalf("read settings: %d %s", code, body)
+	}
+	decode(t, body, &got)
+	if got.FetchFullText {
+		t.Fatalf("full article should start off: %s", body)
+	}
+	code, body = e.do(t, "PUT", "/api/me/settings", e.user, e.pass,
+		map[string]any{"fetchFullText": true})
+	if code != 200 {
+		t.Fatalf("enable full article: %d %s", code, body)
+	}
+	decode(t, body, &got)
+	if !got.FetchFullText {
+		t.Fatalf("full article not enabled: %s", body)
+	}
+	code, body = e.do(t, "GET", "/api/me/settings", e.user, e.pass, nil)
+	if code != 200 {
+		t.Fatalf("read settings again: %d %s", code, body)
+	}
+	decode(t, body, &got)
+	if !got.FetchFullText {
+		t.Fatalf("full article not persisted: %s", body)
+	}
+	code, body = e.do(t, "PUT", "/api/me/settings", e.user, e.pass,
+		map[string]any{"fetchFullText": false})
+	if code != 200 {
+		t.Fatalf("disable full article: %d %s", code, body)
+	}
+	decode(t, body, &got)
+	if got.FetchFullText {
+		t.Fatalf("full article not disabled: %s", body)
+	}
+}
