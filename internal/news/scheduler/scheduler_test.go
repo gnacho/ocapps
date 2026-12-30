@@ -143,9 +143,9 @@ func TestSchedulerFetchesFaviconWithoutNewItems(t *testing.T) {
 			_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nfake"))
 			return
 		}
-		body := strings.Replace(rssBody, "https://x.example", ts.URL, -1)
+		body := strings.ReplaceAll(rssBody, "https://x.example", ts.URL)
 		body = strings.Replace(body, "ITEMSPLACEHOLDER", itemXML("base-1")+itemXML("base-2"), 1)
-		body = strings.Replace(body, "https://x.example/", ts.URL+"/", -1)
+		body = strings.ReplaceAll(body, "https://x.example/", ts.URL+"/")
 		_, _ = w.Write([]byte(body))
 	}))
 	defer ts.Close()
