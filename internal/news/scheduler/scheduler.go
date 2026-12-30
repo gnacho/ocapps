@@ -154,9 +154,10 @@ func (s *Scheduler) cycle(ctx context.Context) {
 						s.log.Warn("websub: record hub", "feed", f.ID, "err", err)
 					}
 				}
-				// best-effort favicon: only when the feed brings novelty and it is not
-				// cached (a site without favicon is not retried every cycle)
-				if s.favicons != nil && res.Inserted > 0 && !s.favicons.Has(favicon.Hash(f.URL)) {
+				// best-effort favicon: after any successful refresh, whether or not
+				// it brought new items. Feeds imported or inactive still show their
+				// icon instead of a 404 until something new is published (#184).
+				if s.favicons != nil && res.Err == nil && !s.favicons.Has(favicon.Hash(f.URL)) {
 					s.favicons.Fetch(ctx, f.URL, f.Link)
 				}
 			})

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gnacho/ocapps/internal/common/cred"
+	"github.com/gnacho/ocapps/internal/common/netguard"
 	"github.com/gnacho/ocapps/internal/news/auth"
 	"github.com/gnacho/ocapps/internal/news/favicon"
 	"github.com/gnacho/ocapps/internal/news/feed"
@@ -127,4 +128,65 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("condition not reached in " + timeout.String())
+}
+
+// TestSchedulerFetchesFaviconWithoutNewItems: an imported or quiet feed (its
+// refreshes insert nothing) still gets its favicon cached, so the icon does
+// not stay 404 until the feed publishes something (#184).
+func TestSchedulerFetchesFaviconWithoutNewItems(t *testing.T) {
+	var favHits int32
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/favicon.ico" {
+			atomic.AddInt32(&favHits, 1)
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nfake"))
+			return
+		}
+		body := strings.ReplaceAll(rssBody, "https://x.example", ts.URL)
+		body = strings.Replace(body, "ITEMSPLACEHOLDER", itemXML("base-1")+itemXML("base-2"), 1)
+		body = strings.ReplaceAll(body, "https://x.example/", ts.URL+"/")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer ts.Close()
+
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	hash, _ := auth.HashPassword("x")
+	uid, _ := st.CreateUser("u", hash, "u", "user")
+
+	// The feed already has its items in the database (import / initial fetch).
+	f, items, _, err := feed.NewHTTPFetcherAllowLocal(5*time.Second).Fetch(context.Background(), ts.URL, "", "", feed.Validators{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := st.CreateFeed(uid, ts.URL, nil, f.Title, f.Link, "", items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.SetNextUpdate(created.ID, time.Now().Unix()-1)
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	creds := testCipher(t)
+	refresh := refresher.New(st, feed.NewHTTPFetcherAllowLocal(5*time.Second), creds, log, 200*time.Millisecond, time.Hour, nil)
+	fc, _ := favicon.NewCache(filepath.Join(dir, "fav"), log, netguard.ClientAllowLocal(5*time.Second))
+	s := New(st, refresh, fc, log, 100*time.Millisecond, 2, 0, nil, "")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var done = make(chan struct{})
+	go func() { _ = s.Run(ctx); close(done) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	waitFor(t, 5*time.Second, func() bool { return fc.Has(favicon.Hash(ts.URL)) })
+	if atomic.LoadInt32(&favHits) == 0 {
+		t.Fatal("favicon endpoint was never requested")
+	}
 }
