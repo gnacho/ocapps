@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gnacho/ocapps/internal/common/webdav"
@@ -28,7 +30,13 @@ type Note struct {
 	DeletedAt int64  `json:"deletedAt,omitempty"`
 }
 
+// ErrConflict means the note changed since the version the caller started from.
+var ErrConflict = errors.New("note changed since it was read")
+
 type Settings map[string]string
+
+// root is the notes folder without slashes at the ends ("" = the space root).
+func (st Settings) root() string { return strings.Trim(st["notesPath"], "/") }
 
 func (s *Store) Close() error {
 	return s.db.Close()
@@ -61,7 +69,7 @@ func (s *Store) noteSession(ctx context.Context, user string) (*noteSession, err
 	return &noteSession{
 		dav:    dav,
 		space:  strings.TrimRight(space, "/"),
-		root:   strings.Trim(settings["notesPath"], "/"),
+		root:   settings.root(),
 		suffix: settings["fileSuffix"],
 	}, nil
 }
@@ -192,7 +200,8 @@ func (s *Store) noteExists(ctx context.Context, ns *noteSession, rel string) (bo
 // self is the path the note already has when renaming ("" when creating): its
 // own file is not a collision, so renaming a note to the title it currently
 // resolves to keeps that path instead of jumping to the next free suffix.
-func (s *Store) uniqueNoteRel(ctx context.Context, ns *noteSession, category, title, self string) (rel, resolved string, err error) {
+func (s *Store) uniqueNoteRel(ctx context.Context, ns *noteSession, category, title, suffix, self string) (rel, resolved string, err error) {
+	title = strings.ReplaceAll(title, "/", "-") // it is a file name, not a path
 	base := title
 	next := 2
 	if m := trailingCounter.FindStringSubmatch(title); m != nil {
@@ -203,7 +212,7 @@ func (s *Store) uniqueNoteRel(ctx context.Context, ns *noteSession, category, ti
 	}
 	candidate := title
 	for {
-		rel = notePath(category, candidate, ns.suffix)
+		rel = notePath(category, candidate, suffix)
 		taken, err := s.noteExists(ctx, ns, rel)
 		if err != nil {
 			return "", "", err
@@ -298,15 +307,17 @@ func isAttachmentsFolder(p string) bool {
 // indexForPath returns the (id, favorite, deleted_at) of a WebDAV path for a
 // user, lazily indexing the path the first time it is seen (a file that exists
 // in the user's own space but was not yet written through this store).
-func (s *Store) indexForPath(user, rel string) (id, favorite, deletedAt int64, err error) {
+func (s *Store) indexForPath(ns *noteSession, user, rel string) (id, favorite, deletedAt int64, err error) {
+	var root sql.NullString
 	err = s.db.QueryRow(
-		`SELECT id, favorite, deleted_at FROM notes_index WHERE user=? AND path=?`,
-		user, rel,
-	).Scan(&id, &favorite, &deletedAt)
+		`SELECT id, favorite, deleted_at, root FROM notes_index
+		 WHERE user=? AND path=? AND (root=? OR root IS NULL) ORDER BY root IS NULL LIMIT 1`,
+		user, rel, ns.root,
+	).Scan(&id, &favorite, &deletedAt, &root)
 	if err == sql.ErrNoRows {
 		res, err := s.db.Exec(
-			`INSERT INTO notes_index (user, path, favorite) VALUES (?,?,0)`,
-			user, rel,
+			`INSERT INTO notes_index (user, root, path, favorite) VALUES (?,?,?,0)`,
+			user, ns.root, rel,
 		)
 		if err != nil {
 			return 0, 0, 0, err
@@ -317,7 +328,24 @@ func (s *Store) indexForPath(user, rel string) (id, favorite, deletedAt int64, e
 	if err != nil {
 		return 0, 0, 0, err
 	}
+	// A live note seen in this folder belongs to it. For one in the trash the
+	// folder stays unknown, seeing a file with its name proves nothing.
+	if !root.Valid && deletedAt == 0 {
+		if _, err := s.db.Exec(`UPDATE notes_index SET root=? WHERE id=?`, ns.root, id); err != nil {
+			return 0, 0, 0, err
+		}
+	}
 	return id, favorite, deletedAt, nil
+}
+
+// forgetPath drops the index row left by a file that no longer exists, so the
+// note about to take its path does not inherit its id, its favourite flag or
+// its place in the trash.
+func (s *Store) forgetPath(ns *noteSession, user, rel string) error {
+	_, err := s.db.Exec(
+		`DELETE FROM notes_index WHERE user=? AND path=? AND (root=? OR root IS NULL)`, user, rel, ns.root,
+	)
+	return err
 }
 
 // noteFromEntry builds a Note from a PROPFIND entry: it lazily indexes the path
@@ -325,7 +353,7 @@ func (s *Store) indexForPath(user, rel string) (id, favorite, deletedAt int64, e
 // trashed note, which the listing excludes.
 func (s *Store) noteFromEntry(ctx context.Context, ns *noteSession, user string, e webdav.Entry) (*Note, bool, error) {
 	rel := ns.relPath(e.Href)
-	id, favInt, deletedAt, err := s.indexForPath(user, rel)
+	id, favInt, deletedAt, err := s.indexForPath(ns, user, rel)
 	if err != nil {
 		return nil, false, err
 	}
@@ -364,15 +392,12 @@ func (s *Store) CreateNote(ctx context.Context, user, title, content, category s
 	if err := s.ensureDir(ctx, ns, category); err != nil {
 		return nil, err
 	}
-	rel, title, err := s.uniqueNoteRel(ctx, ns, category, title, "")
+	rel, title, err := s.createFile(ctx, ns, user, category, title, content)
 	if err != nil {
 		return nil, err
 	}
-	if err := ns.dav.Put(ctx, ns.href(rel), "text/markdown", []byte(content)); err != nil {
-		return nil, err
-	}
 	etag, modified := ns.stat(ctx, rel)
-	id, _, _, err := s.indexForPath(user, rel)
+	id, _, _, err := s.indexForPath(ns, user, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -387,29 +412,56 @@ func (s *Store) CreateNote(ctx context.Context, user, title, content, category s
 	}, nil
 }
 
+// createFile writes a new note file under the first free name. The name can be
+// taken between the check and the write, then it looks for the next one. The
+// lock covers the servers that ignore If-None-Match (OpenCloud up to 9.3).
+func (s *Store) createFile(ctx context.Context, ns *noteSession, user, category, title, content string) (rel, resolved string, err error) {
+	mu, _ := s.creating.LoadOrStore(user, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
+	for range 10 {
+		rel, resolved, err = s.uniqueNoteRel(ctx, ns, category, title, ns.suffix, "")
+		if err != nil {
+			return "", "", err
+		}
+		if err = s.forgetPath(ns, user, rel); err != nil {
+			return "", "", err
+		}
+		err = ns.dav.PutNew(ctx, ns.href(rel), "text/markdown", []byte(content))
+		if !errors.Is(err, webdav.ErrPrecondition) {
+			break
+		}
+	}
+	return rel, resolved, err
+}
+
 func (s *Store) GetNote(ctx context.Context, user string, id int64) (*Note, error) {
 	ns, err := s.noteSession(ctx, user)
 	if err != nil {
 		return nil, err
 	}
+	n, _, err := s.getNote(ctx, ns, user, id)
+	return n, err
+}
+
+// getNote also returns the real path of the note, which the title and category
+// cannot rebuild when the file does not end in the configured suffix.
+func (s *Store) getNote(ctx context.Context, ns *noteSession, user string, id int64) (*Note, string, error) {
 	var rel string
 	var favInt int64
-	err = s.db.QueryRow(
-		`SELECT path, favorite FROM notes_index WHERE id=? AND user=? AND deleted_at=0`,
-		id, user,
+	err := s.db.QueryRow(
+		`SELECT path, favorite FROM notes_index WHERE id=? AND user=? AND deleted_at=0 AND (root=? OR root IS NULL)`,
+		id, user, ns.root,
 	).Scan(&rel, &favInt)
-	if err == sql.ErrNoRows {
-		return nil, sql.ErrNoRows
-	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	data, found, err := ns.dav.GetSmall(ctx, ns.href(rel))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if !found {
-		return nil, sql.ErrNoRows
+		return nil, "", sql.ErrNoRows
 	}
 	etag, modified := ns.stat(ctx, rel)
 	title, category := noteTitleAndCategory(rel, ns.suffix)
@@ -421,7 +473,7 @@ func (s *Store) GetNote(ctx context.Context, user string, id int64) (*Note, erro
 		Category: category,
 		Content:  string(data),
 		Favorite: favInt == 1,
-	}, nil
+	}, rel, nil
 }
 
 // ListNotes returns a user's notes, newest and favourites first.
@@ -462,13 +514,22 @@ func (s *Store) ListNotes(ctx context.Context, user, category string, limit int,
 }
 
 func (s *Store) UpdateNote(ctx context.Context, user string, id int64, title, content, category *string, favorite *bool) (*Note, error) {
+	return s.UpdateNoteIfMatch(ctx, user, id, "", title, content, category, favorite)
+}
+
+// UpdateNoteIfMatch updates a note only if it still has the given etag, and
+// returns ErrConflict otherwise. An empty etag skips the check.
+func (s *Store) UpdateNoteIfMatch(ctx context.Context, user string, id int64, etag string, title, content, category *string, favorite *bool) (*Note, error) {
 	ns, err := s.noteSession(ctx, user)
 	if err != nil {
 		return nil, err
 	}
-	existing, err := s.GetNote(ctx, user, id)
+	existing, oldRel, err := s.getNote(ctx, ns, user, id)
 	if err != nil {
 		return nil, err
+	}
+	if etag != "" && etag != existing.Etag {
+		return nil, ErrConflict
 	}
 	newTitle := existing.Title
 	if title != nil {
@@ -483,28 +544,40 @@ func (s *Store) UpdateNote(ctx context.Context, user string, id int64, title, co
 		newContent = *content
 	}
 
-	oldRel := notePath(existing.Category, existing.Title, ns.suffix)
-	newRel := notePath(newCategory, newTitle, ns.suffix)
-
-	if newRel != oldRel {
+	newRel := oldRel
+	if newTitle != existing.Title || newCategory != existing.Category {
 		if err := s.ensureDir(ctx, ns, newCategory); err != nil {
 			return nil, err
 		}
-		newRel, newTitle, err = s.uniqueNoteRel(ctx, ns, newCategory, newTitle, oldRel)
+		// A file with another extension keeps it.
+		name, suffix := newTitle, ns.suffix
+		if !strings.HasSuffix(oldRel, suffix) {
+			suffix = path.Ext(oldRel)
+			name = strings.TrimSuffix(name, suffix)
+		}
+		newRel, _, err = s.uniqueNoteRel(ctx, ns, newCategory, name, suffix, oldRel)
 		if err != nil {
 			return nil, err
 		}
-		if newRel != oldRel {
-			if err := ns.dav.Move(ctx, ns.href(oldRel), ns.href(newRel)); err != nil {
-				return nil, err
-			}
-			if _, err := s.db.Exec(`UPDATE notes_index SET path=? WHERE id=? AND user=?`, newRel, id, user); err != nil {
-				return nil, err
-			}
+		newTitle, _ = noteTitleAndCategory(newRel, ns.suffix)
+	}
+	// The content goes first: if the note changed in the meantime nothing else
+	// has been touched yet.
+	if content != nil {
+		if etag != "" {
+			err = ns.dav.PutIfMatch(ctx, ns.href(oldRel), "text/markdown", []byte(newContent), etag)
+		} else {
+			err = ns.dav.Put(ctx, ns.href(oldRel), "text/markdown", []byte(newContent))
+		}
+		if errors.Is(err, webdav.ErrPrecondition) {
+			return nil, ErrConflict
+		}
+		if err != nil {
+			return nil, err
 		}
 	}
-	if content != nil {
-		if err := ns.dav.Put(ctx, ns.href(newRel), "text/markdown", []byte(newContent)); err != nil {
+	if newRel != oldRel {
+		if err := s.moveNote(ctx, ns, user, id, oldRel, newRel); err != nil {
 			return nil, err
 		}
 	}
@@ -537,12 +610,67 @@ func (s *Store) UpdateNote(ctx context.Context, user string, id int64, title, co
 	}, nil
 }
 
+// moveNote moves a note file, its attachments folder and its index row.
+func (s *Store) moveNote(ctx context.Context, ns *noteSession, user string, id int64, from, to string) error {
+	oldAtt, newAtt := attachmentsRel(from, id), attachmentsRel(to, id)
+	if oldAtt != newAtt {
+		if err := s.moveAttachments(ctx, ns, oldAtt, newAtt); err != nil {
+			return err
+		}
+	}
+	if err := ns.dav.Move(ctx, ns.href(from), ns.href(to)); err != nil {
+		if oldAtt != newAtt {
+			if back := s.moveAttachments(ctx, ns, newAtt, oldAtt); back != nil {
+				slog.Warn("notes: attachments left in the new category", "note", id, "err", back)
+			}
+		}
+		return err
+	}
+	if err := s.forgetPath(ns, user, to); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE notes_index SET path=?, root=? WHERE id=? AND user=?`, to, ns.root, id, user)
+	return err
+}
+
+// moveAttachments moves an attachments folder, if there is one. When the
+// destination already has files it adds to them without replacing any.
+func (s *Store) moveAttachments(ctx context.Context, ns *noteSession, from, to string) error {
+	err := ns.dav.Move(ctx, ns.href(from), ns.href(to))
+	if errors.Is(err, webdav.ErrNotFound) {
+		return nil
+	}
+	if !errors.Is(err, webdav.ErrPrecondition) {
+		return err
+	}
+	files, err := ns.dav.Propfind(ctx, ns.href(from), 1)
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		rel := ns.relPath(f.Href)
+		if f.IsDir || rel == from {
+			continue
+		}
+		err := ns.dav.Move(ctx, ns.href(rel), ns.href(to+"/"+path.Base(rel)))
+		if err != nil && !errors.Is(err, webdav.ErrPrecondition) {
+			return err
+		}
+	}
+	return nil
+}
+
 // DeleteNote moves a note to the trash. The file and its attachments stay until
 // the note is restored or purged, so a mistaken delete can be undone.
 func (s *Store) DeleteNote(ctx context.Context, user string, id int64) error {
+	settings, err := s.getSettings(user)
+	if err != nil {
+		return err
+	}
+	root := settings.root()
 	res, err := s.db.Exec(
-		`UPDATE notes_index SET deleted_at=? WHERE id=? AND user=? AND deleted_at=0`,
-		time.Now().Unix(), id, user,
+		`UPDATE notes_index SET deleted_at=?, root=? WHERE id=? AND user=? AND deleted_at=0 AND (root=? OR root IS NULL)`,
+		time.Now().Unix(), root, id, user, root,
 	)
 	if err != nil {
 		return err
@@ -564,8 +692,8 @@ func (s *Store) ListTrash(ctx context.Context, user string) ([]Note, error) {
 		return nil, err
 	}
 	rows, err := s.db.Query(
-		`SELECT id, path, favorite, deleted_at FROM notes_index WHERE user=? AND deleted_at>0 ORDER BY deleted_at DESC`,
-		user,
+		`SELECT id, path, favorite, deleted_at FROM notes_index WHERE user=? AND deleted_at>0 AND (root=? OR root IS NULL) ORDER BY deleted_at DESC`,
+		user, ns.root,
 	)
 	if err != nil {
 		return nil, err
@@ -608,8 +736,14 @@ func (s *Store) ListTrash(ctx context.Context, user string) ([]Note, error) {
 // RestoreNote takes a note out of the trash. It keeps its id, its etag and its
 // modified time, so clients see it again on the next pull.
 func (s *Store) RestoreNote(ctx context.Context, user string, id int64) error {
+	settings, err := s.getSettings(user)
+	if err != nil {
+		return err
+	}
+	root := settings.root()
 	res, err := s.db.Exec(
-		`UPDATE notes_index SET deleted_at=0 WHERE id=? AND user=? AND deleted_at>0`, id, user,
+		`UPDATE notes_index SET deleted_at=0, root=? WHERE id=? AND user=? AND deleted_at>0 AND (root=? OR root IS NULL)`,
+		root, id, user, root,
 	)
 	if err != nil {
 		return err
@@ -630,7 +764,7 @@ func (s *Store) PurgeNote(ctx context.Context, user string, id int64) error {
 	}
 	var rel string
 	err = s.db.QueryRow(
-		`SELECT path FROM notes_index WHERE id=? AND user=? AND deleted_at>0`, id, user,
+		`SELECT path FROM notes_index WHERE id=? AND user=? AND deleted_at>0 AND (root=? OR root IS NULL)`, id, user, ns.root,
 	).Scan(&rel)
 	if err == sql.ErrNoRows {
 		return sql.ErrNoRows
@@ -658,13 +792,15 @@ func (s *Store) PurgeExpired(ctx context.Context, user string, before int64) ([]
 	return s.purge(ctx, user, before)
 }
 
+// purge skips the notes trashed in another folder and those whose folder is not
+// known: the file with that name in the current folder may be a different note.
 func (s *Store) purge(ctx context.Context, user string, before int64) ([]int64, error) {
 	ns, err := s.noteSession(ctx, user)
 	if err != nil {
 		return nil, err
 	}
-	query := `SELECT id, path FROM notes_index WHERE user=? AND deleted_at>0`
-	args := []interface{}{user}
+	query := `SELECT id, path FROM notes_index WHERE user=? AND deleted_at>0 AND root=?`
+	args := []interface{}{user, ns.root}
 	if before > 0 {
 		query += ` AND deleted_at<?`
 		args = append(args, before)

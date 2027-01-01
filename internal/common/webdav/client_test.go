@@ -532,7 +532,7 @@ func TestDeleteError(t *testing.T) {
 	}
 }
 
-func TestMoveConDestinoYOverwrite(t *testing.T) {
+func TestMoveNeverOverwrites(t *testing.T) {
 	var gotDest, gotOverwrite, gotMethod, gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod = r.Method
@@ -553,8 +553,8 @@ func TestMoveConDestinoYOverwrite(t *testing.T) {
 	if gotDest != srv.URL+"/dav/spaces/x/Notes/work/a.md" {
 		t.Errorf("Destination = %q", gotDest)
 	}
-	if gotOverwrite != "T" {
-		t.Errorf("Overwrite = %q, want T", gotOverwrite)
+	if gotOverwrite != "F" {
+		t.Errorf("Overwrite = %q, want F", gotOverwrite)
 	}
 	if gotAuth == "" {
 		t.Error("missing Authorization")

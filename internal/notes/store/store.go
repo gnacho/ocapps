@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sync"
 
 	"github.com/gnacho/ocapps/internal/common/webdav"
 )
@@ -26,6 +27,8 @@ type SessionProvider interface {
 type Store struct {
 	db       *sql.DB
 	provider SessionProvider
+
+	creating sync.Map // user -> *sync.Mutex, see createFile
 }
 
 // Open migrates the database (with a verified pre-migration backup and owner
