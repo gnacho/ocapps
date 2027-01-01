@@ -28,16 +28,32 @@ type Geocoder struct {
 	// mu protects last (quick win Q2: data race in the throttle). It is held
 	// during the throttle wait so that 1 req/s is also honoured with
 	// concurrent requests.
-	mu   sync.Mutex
-	last time.Time
+	mu          sync.Mutex
+	last        time.Time
+	minInterval time.Duration // gap between two requests to the provider
+
+	// background naming queue (queue.go, issue #209)
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	qmu        sync.Mutex
+	queue      []queued
+	pending    map[Point]bool
+	draining   bool
+	pauseUntil time.Time
 }
 
 func New(st *store.Store, log *slog.Logger) *Geocoder {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Geocoder{
-		client:  &http.Client{Timeout: 15 * time.Second},
-		store:   st,
-		log:     log,
-		baseURL: nominatimURL,
+		client:      &http.Client{Timeout: 15 * time.Second},
+		store:       st,
+		log:         log,
+		baseURL:     nominatimURL,
+		minInterval: 1100 * time.Millisecond,
+		ctx:         ctx,
+		cancel:      cancel,
+		pending:     map[Point]bool{},
 	}
 }
 
@@ -55,12 +71,12 @@ func (g *Geocoder) Name(ctx context.Context, lat, lon float64, decimals int) (st
 
 	// global throttle of 1 req/s (under the lock, Q2)
 	g.mu.Lock()
-	if since := time.Since(g.last); since < 1100*time.Millisecond {
+	if since := time.Since(g.last); since < g.minInterval {
 		select {
 		case <-ctx.Done():
 			g.mu.Unlock()
 			return "", ctx.Err()
-		case <-time.After(1100*time.Millisecond - since):
+		case <-time.After(g.minInterval - since):
 		}
 	}
 	g.last = time.Now()

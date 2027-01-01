@@ -123,7 +123,7 @@ type Server struct {
 	exifMu    sync.Mutex
 	exifBusy  map[string]bool
 	thumbs    *thumb.Service
-	geo       *geo.Geocoder
+	geo       placeNamer           // nil = places keep only the names already cached
 	validator *auth.GraphValidator // nil = static token only
 	provider  SessionProvider
 	cfg       Config
@@ -132,9 +132,18 @@ type Server struct {
 	rootCheck RootChecker // optional: without it PUT /api/settings does not verify the folder
 }
 
+// placeNamer names places in the background (geo.Geocoder.Enqueue).
+type placeNamer interface {
+	Enqueue(points []geo.Point, decimals int)
+}
+
 func New(st *store.Store, th *thumb.Service, gc *geo.Geocoder, v *auth.GraphValidator, sp SessionProvider, cfg Config, log *slog.Logger) *Server {
-	return &Server{st: st, thumbs: th, geo: gc, validator: v, provider: sp, cfg: cfg, log: log,
+	s := &Server{st: st, thumbs: th, validator: v, provider: sp, cfg: cfg, log: log,
 		exifBusy: map[string]bool{}}
+	if gc != nil { // a nil *Geocoder in the interface would not compare equal to nil
+		s.geo = gc
+	}
+	return s
 }
 
 // SetExifWorker enables POST /api/admin/exif. Without a worker the route
@@ -797,8 +806,10 @@ func (s *Server) geoHandler(w http.ResponseWriter, r *http.Request) {
 // disagree on the count. 2 decimals is roughly 1 km.
 const placeDecimals = 2
 
-// places: clusters of photos with GPS, with a name (cached reverse geocoding).
-// It geocodes at most 3 new places per request (Nominatim limit).
+// places: clusters of photos with GPS, with the names already in the geocoding
+// cache. The online geocoder stays out of the request (issue #209): places with
+// no name yet are queued and named in the background within the provider limit,
+// so they show up on a later call.
 func (s *Server) places(w http.ResponseWriter, r *http.Request) {
 	owner := OwnerFrom(r.Context())
 	clusters, err := s.st.PlaceClusters(r.Context(), owner, placeDecimals)
@@ -806,17 +817,15 @@ func (s *Server) places(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	budget := 3
-	for i := range clusters {
-		if name, ok, _ := s.st.GetGeocode(r.Context(), clusters[i].Lat, clusters[i].Lon); ok {
-			clusters[i].Name = name
-			continue
-		}
-		if budget > 0 && s.geo != nil {
-			if name, err := s.geo.Name(r.Context(), clusters[i].Lat, clusters[i].Lon, 2); err == nil {
-				clusters[i].Name = name
-				budget--
+	if s.geo != nil {
+		var unnamed []geo.Point
+		for _, c := range clusters {
+			if c.Name == "" {
+				unnamed = append(unnamed, geo.Point{Lat: c.Lat, Lon: c.Lon})
 			}
+		}
+		if len(unnamed) > 0 {
+			s.geo.Enqueue(unnamed, placeDecimals)
 		}
 	}
 	writeJSON(w, map[string]any{"places": clusters})

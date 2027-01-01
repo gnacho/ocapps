@@ -1103,36 +1103,37 @@ type Place struct {
 
 // PlaceClusters groups the photos with GPS of the owner by coordinates rounded to
 // `decimals` decimals (~1 km with 2). It returns the cover (the most recent photo
-// of each place).
+// of each place) and the cached name, if any, all in one pass over the photos
+// with GPS. It used to run one cover query per place, and none of them could use
+// an index because they filter on round(lat): 470 places meant 470 scans of the
+// whole library, about 10 s on a 64k library (issue #209).
 func (s *Store) PlaceClusters(ctx context.Context, owner string, decimals int) ([]Place, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT round(lat, ?) AS rlat, round(lon, ?) AS rlon, count(*) AS cnt
-		FROM assets WHERE owner = ? AND deleted_at IS NULL AND lat IS NOT NULL
-		GROUP BY rlat, rlon ORDER BY cnt DESC`, decimals, decimals, owner)
+		WITH g AS (
+			SELECT id, round(lat, ?) AS rlat, round(lon, ?) AS rlon,
+			       count(*) OVER w AS cnt,
+			       row_number() OVER (w ORDER BY taken_at DESC, id DESC) AS rn
+			FROM assets
+			WHERE owner = ? AND deleted_at IS NULL AND lat IS NOT NULL
+			WINDOW w AS (PARTITION BY round(lat, ?), round(lon, ?))
+		)
+		SELECT g.rlat, g.rlon, g.cnt, g.id, coalesce(gc.name, '')
+		FROM g LEFT JOIN geocode gc ON gc.lat_key = g.rlat AND gc.lon_key = g.rlon
+		WHERE g.rn = 1
+		ORDER BY g.cnt DESC, g.rlat, g.rlon`, decimals, decimals, owner, decimals, decimals)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 	out := []Place{}
 	for rows.Next() {
 		var p Place
-		if err := rows.Scan(&p.Lat, &p.Lon, &p.Count); err != nil {
-			_ = rows.Close()
+		if err := rows.Scan(&p.Lat, &p.Lon, &p.Count, &p.CoverID, &p.Name); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
 	}
-	_ = rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	// covers OUTSIDE the cursor: with MaxOpenConns(1) it is not possible to query
-	// while rows is still open (deadlock).
-	for i := range out {
-		_ = s.db.QueryRowContext(ctx,
-			`SELECT id FROM assets WHERE owner = ? AND deleted_at IS NULL AND round(lat,?)=? AND round(lon,?)=?
-			 ORDER BY taken_at DESC LIMIT 1`, owner, decimals, out[i].Lat, decimals, out[i].Lon).Scan(&out[i].CoverID)
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // AssetsByPlace: photos of the owner whose coordinates, rounded to `decimals`
