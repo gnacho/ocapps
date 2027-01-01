@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	commonauth "github.com/gnacho/ocapps/internal/common/auth"
 	"github.com/gnacho/ocapps/internal/news/store"
@@ -176,5 +177,21 @@ func TestOpenCloudValidatorConcurrentShadowCreate(t *testing.T) {
 	// the DB must have a SINGLE shadow user
 	if nUsers, err := st.CountUsers(); err != nil || nUsers != 1 {
 		t.Fatalf("expected 1 user, there are %d (err=%v)", nUsers, err)
+	}
+}
+
+func TestShadowCacheDoesNotOutliveTheGraphOne(t *testing.T) {
+	graph := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer graph.Close()
+	st := newStore(t)
+	u := localUser(t, st, "ana", "token")
+	v := newShadowValidator(st, graph.URL, discardLogger())
+	cred := Credential{Username: "ana", Password: "token"}
+	v.cache[cacheKey(cred)] = shadowEntry{userID: u.ID, expiry: time.Now().Add(shadowCacheTTL)}
+
+	if _, ok := v.Validate(context.Background(), cred); ok {
+		t.Fatal("accepted a credential that the server rejects")
 	}
 }

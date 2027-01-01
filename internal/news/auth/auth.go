@@ -79,7 +79,7 @@ func (l *LocalValidator) Validate(_ context.Context, cred Credential) (*store.Us
 // policy) and maintains the news users table: it resolves the shadow by
 // oc_id (linking previous shadows without oc_id by username) or creates it,
 // the first user in the DB is admin. Local positive cache (5 min, like the
-// historical ocnews one) to avoid hitting the DB on every request, the
+// historical ocnews one) to avoid the upsert on every request, the
 // negative cache (30 s) is applied by the common validator.
 type ShadowValidator struct {
 	graph *commonauth.GraphValidator
@@ -111,9 +111,15 @@ func NewShadowValidator(g *commonauth.GraphValidator, st *store.Store, log *slog
 	return &ShadowValidator{graph: g, store: st, log: log, cache: map[string]shadowEntry{}}
 }
 
-// Validate: local cache -> common Graph validator -> shadow user upsert.
+// Validate: common Graph validator -> local cache -> shadow user upsert.
 func (v *ShadowValidator) Validate(ctx context.Context, cred Credential) (*store.User, bool) {
 	if cred.Bearer == "" && cred.Username == "" {
+		return nil, false
+	}
+	// Always first: it has its own cache, and adding the time of this one would
+	// double how long a revoked credential keeps working.
+	gu, ok := v.graph.Validate(ctx, cred)
+	if !ok || gu == nil {
 		return nil, false
 	}
 	key := cacheKey(cred)
@@ -128,10 +134,6 @@ func (v *ShadowValidator) Validate(ctx context.Context, cred Credential) (*store
 		v.mu.Unlock()
 	}
 
-	gu, ok := v.graph.Validate(ctx, cred)
-	if !ok || gu == nil {
-		return nil, false
-	}
 	u, err := v.upsertShadow(gu)
 	if err != nil {
 		v.log.Error("shadow user", "err", err)
