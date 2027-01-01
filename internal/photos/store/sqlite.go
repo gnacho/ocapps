@@ -496,10 +496,11 @@ func (s *Store) inheritMarks(ctx context.Context, from, to int64) error {
 }
 
 // PendingExif returns assets of the owner without processed EXIF (worker
-// batches).
+// batches): images for their EXIF, videos for the position in the container
+// (issue #219).
 func (s *Store) PendingExif(ctx context.Context, owner string, limit int) ([]Asset, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, path, media_type FROM assets WHERE owner = ? AND exif_done = 0 AND deleted_at IS NULL AND media_type='image' LIMIT ?`, owner, limit)
+		`SELECT id, path, media_type, size FROM assets WHERE owner = ? AND exif_done = 0 AND deleted_at IS NULL AND media_type IN ('image','video') LIMIT ?`, owner, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -507,7 +508,7 @@ func (s *Store) PendingExif(ctx context.Context, owner string, limit int) ([]Ass
 	var out []Asset
 	for rows.Next() {
 		var a Asset
-		if err := rows.Scan(&a.ID, &a.Path, &a.MediaType); err != nil {
+		if err := rows.Scan(&a.ID, &a.Path, &a.MediaType, &a.Size); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -547,6 +548,14 @@ func (s *Store) ResetExif(ctx context.Context, owner string) (int64, error) {
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// SaveVideoLocation marks a video as processed with the position read from its
+// container, or none. Only the position: the rest of the columns SaveExif
+// writes are photo EXIF and a video has nothing to put in them (#219).
+func (s *Store) SaveVideoLocation(ctx context.Context, id int64, lat, lon *float64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE assets SET exif_done=1, lat=?, lon=? WHERE id=?`, lat, lon, id)
+	return err
 }
 
 // SaveExif stores the EXIF by id (ids are global, the worker only processes ids
@@ -1488,7 +1497,7 @@ func (s *Store) Stats(ctx context.Context, owner string) (map[string]any, error)
 		count(*),
 		COALESCE(sum(is_favorite),0),
 		COALESCE(sum(lat IS NOT NULL),0),
-		COALESCE(sum(exif_done=0 AND media_type='image'),0),
+		COALESCE(sum(exif_done=0 AND media_type IN ('image','video')),0),
 		COALESCE(sum(media_type='video'),0)
 	  FROM assets WHERE owner = ? AND deleted_at IS NULL`, owner)
 	if err := row.Scan(&total, &favs, &geo, &exifPending, &videos); err != nil {
