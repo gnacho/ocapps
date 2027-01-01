@@ -34,6 +34,8 @@ ssh -p 22222 root@nodo2.domatix.cloud 'pct exec 2111 -- tar -xzf /tmp/ocapps-lan
 ssh -p 22222 root@nodo2.domatix.cloud 'pct exec 2111 -- caddy reload --config /etc/caddy/Caddyfile'
 ```
 
+Visits are counted with Umami, without cookies. The Content-Security-Policy of the site must allow `https://stat.domatix.com` in `script-src` and `connect-src`, or the browser blocks the counter.
+
 The Caddy block sets `Cache-Control: no-cache` on HTML and one week on `assets/`. Bump the `?v=` of `styles.css`, `i18n.js` and `app.js` in `index.html` when they change, so returning visitors get the new copy.
 
 ## Adding a language
