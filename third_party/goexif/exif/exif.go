@@ -560,6 +560,9 @@ func newAppSec(marker byte, r io.Reader) (*appSec, error) {
 			return nil, err
 		}
 		dataLen = int(binary.BigEndian.Uint16(dataLenBytes))
+		if dataLen == 1 {
+			return nil, errors.New("exif: invalid segment length") // it counts its own 2 bytes
+		}
 	}
 
 	// read section data

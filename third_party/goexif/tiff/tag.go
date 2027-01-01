@@ -112,6 +112,10 @@ type Tag struct {
 // generally be relative to the beginning of the tiff structure (not relative
 // to the beginning of the tag).
 func DecodeTag(r ReadAtReader, order binary.ByteOrder) (*Tag, error) {
+	return decodeTag(r, order, newBudget(r))
+}
+
+func decodeTag(r ReadAtReader, order binary.ByteOrder, left *budget) (*Tag, error) {
 	t := new(Tag)
 	t.order = order
 
@@ -136,9 +140,14 @@ func DecodeTag(r ReadAtReader, order binary.ByteOrder) (*Tag, error) {
 		return t, errors.New("invalid Count offset in tag")
 	}
 
-	valLen := typeSize[t.Type] * t.Count
+	// 64 bits: the product of a large Count does not fit in 32, and a wrapped
+	// length no longer matches the Count that convertVals allocates with.
+	valLen := int64(typeSize[t.Type]) * int64(t.Count)
 	if valLen == 0 {
 		return t, errors.New("zero length tag value")
+	}
+	if !left.spend(tagSize + valLen) {
+		return t, errors.New("tiff: tag values exceed the size of the data")
 	}
 
 	if valLen > 4 {
@@ -147,11 +156,11 @@ func DecodeTag(r ReadAtReader, order binary.ByteOrder) (*Tag, error) {
 		// Use a bytes.Buffer so we don't allocate a huge slice if the tag
 		// is corrupt.
 		var buff bytes.Buffer
-		sr := io.NewSectionReader(r, int64(t.ValOffset), int64(valLen))
+		sr := io.NewSectionReader(r, int64(t.ValOffset), valLen)
 		n, err := io.Copy(&buff, sr)
 		if err != nil {
 			return t, errors.New("tiff: tag value read failed: " + err.Error())
-		} else if n != int64(valLen) {
+		} else if n != valLen {
 			return t, errors.New("tiff: short read of tag value")
 		}
 		t.Val = buff.Bytes()
