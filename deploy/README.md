@@ -349,7 +349,8 @@ systemctl daemon-reload
 
 Apply [`proxy/nginx.conf`](proxy/nginx.conf), [`proxy/Caddyfile`](proxy/Caddyfile)
 or [`proxy/traefik.yml`](proxy/traefik.yml) in the vhost that serves the
-OpenCloud instance. Summary:
+OpenCloud instance. If you would rather not touch that vhost, see
+[Using the OpenCloud proxy](#using-the-opencloud-proxy-proxyyaml). Summary:
 
 | Route | Before | Now |
 |---|---|---|
@@ -380,6 +381,87 @@ through the same origin as the browser with Basic user:app-token. If an app
 works on the web but not on mobile, the suspects are `Authorization` (they carry
 no cookies), a redirect to the login page in front of the route, or a WAF
 cutting in after several 401s.
+
+### Using the OpenCloud proxy (`proxy.yaml`)
+
+OpenCloud has its own proxy, and it can route to ocapps without touching the
+one in front. Use this when the external proxy only forwards everything to
+OpenCloud, for example with nginx on another machine and ocapps listening on
+`127.0.0.1:8077` next to OpenCloud. Use one way or the other, not both.
+
+Add the routes to `/etc/opencloud/proxy.yaml`. If the file already has an
+`additional_policies` block, add them to its `routes` list:
+
+```yaml
+additional_policies:
+  - name: default
+    routes:
+      - type: regex
+        endpoint: '^/index\.php/apps/news/'
+        backend: http://127.0.0.1:8077
+        unprotected: true
+        skip_x_access_token: true
+      - type: regex
+        endpoint: '^/index\.php/apps/notes/'
+        backend: http://127.0.0.1:8077
+        unprotected: true
+        skip_x_access_token: true
+      - endpoint: /api/me
+        backend: http://127.0.0.1:8077
+        unprotected: true
+        skip_x_access_token: true
+      - endpoint: /api/users
+        backend: http://127.0.0.1:8077
+        unprotected: true
+        skip_x_access_token: true
+      - endpoint: /ocphotos-api/
+        backend: http://127.0.0.1:8077
+        unprotected: true
+        skip_x_access_token: true
+      # Only with OCAPPS_PRM_ENABLED=true
+      - type: regex
+        endpoint: '^/index\.php/apps/prm/'
+        backend: http://127.0.0.1:8077
+        unprotected: true
+        skip_x_access_token: true
+      # Only with OCAPPS_ADMIN_TOKEN (extension panel)
+      - endpoint: /ocapps-admin/
+        backend: http://127.0.0.1:8077
+        unprotected: true
+        skip_x_access_token: true
+```
+
+Then run `systemctl restart opencloud` and check it from outside:
+
+```bash
+curl -i https://<host>/index.php/apps/news/api/v1-3/version
+curl -i https://<host>/index.php/apps/notes/api/v1/notes
+curl -i https://<host>/ocphotos-api/api/stats
+```
+
+Without credentials the three answer **401 with a JSON body**, which comes from
+ocapps. A 401 with an empty body comes from OpenCloud and means that
+`unprotected` is missing. A 404 once you are logged in means that the route is
+not matching.
+
+- **`type: regex` is required under `/index.php/`.** OpenCloud already has a
+  route for that prefix. Additional routes are appended after the built-in
+  ones and the first matching prefix wins, so a plain `endpoint` is never
+  reached and news and notes answer 404. Regex routes are evaluated first.
+- **`unprotected: true` does not open the API.** It only stops OpenCloud from
+  checking the login before forwarding. ocapps validates the credentials
+  itself. The signed videos, the feed icons and the shared articles are loaded
+  without an `Authorization` header and need it.
+- **Leave `/ocs/` out.** ocapps asks OpenCloud for
+  `/ocs/v2.php/cloud/capabilities` and adds its `notes` block. When
+  `OCAPPS_OPENCLOUD_URL` goes through this same proxy, that request comes back
+  to ocapps and the answer loses everything except `notes`. The web extensions
+  do not use the endpoint. An external notes client that looks for the `notes`
+  capability will not find it with this setup, and needs the routes in the
+  proxy in front.
+
+If there is an nginx in front, it still needs `proxy_buffering off` for
+`/ocphotos-api/api/stream`.
 
 ## Multi-user in photos (H8)
 

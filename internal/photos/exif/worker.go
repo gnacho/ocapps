@@ -240,7 +240,8 @@ func parseExif(x *exif.Exif, res *store.ExifResult) {
 			res.Height = n
 		}
 	}
-	if lat, lon, err := x.LatLong(); err == nil {
+	// An exact (0,0) is what DJI cameras write when they have no fix (#218).
+	if lat, lon, err := x.LatLong(); err == nil && (lat != 0 || lon != 0) {
 		res.Lat, res.Lon = &lat, &lon
 	}
 	// The dimensions of the EXIF are the stored ones. A photo with orientation

@@ -5,6 +5,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -584,5 +587,79 @@ func TestCategoryWithDotsInItsName(t *testing.T) {
 	notes, err := s.ListNotes(context.Background(), "alice", "", 0, 0)
 	if err != nil || len(notes) != 1 || notes[0].Category != "Misc..." {
 		t.Errorf("notes = %+v, err = %v", notes, err)
+	}
+}
+
+// putRaw drops a file into the notes folder from outside the notes API.
+func putRaw(t *testing.T, s *Store, user, rel, content string) *noteSession {
+	t.Helper()
+	ns, err := s.noteSession(context.Background(), user)
+	if err != nil {
+		t.Fatalf("noteSession: %v", err)
+	}
+	if err := ns.dav.Put(context.Background(), ns.href(rel), "application/octet-stream", []byte(content)); err != nil {
+		t.Fatalf("Put %s: %v", rel, err)
+	}
+	return ns
+}
+
+func TestOnlyTextFilesAreNotes(t *testing.T) {
+	s, _ := openTestStoreWithFake(t)
+	ctx := context.Background()
+	newNote(t, s, "alice", "own", "needle", "")
+	for _, rel := range []string{"a.txt", "b.org", "c.markdown", "d.note", "E.MD", "photo.png", "scan.pdf", "noext"} {
+		putRaw(t, s, "alice", rel, "needle")
+	}
+
+	titles := func(notes []Note) string {
+		var out []string
+		for _, n := range notes {
+			out = append(out, n.Title)
+		}
+		sort.Strings(out)
+		return strings.Join(out, " ")
+	}
+	const want = "E.MD a.txt b.org c.markdown d.note own"
+	notes, err := s.ListNotes(ctx, "alice", "", 0, 0)
+	if err != nil || titles(notes) != want {
+		t.Errorf("list = %q, err = %v, want %q", titles(notes), err, want)
+	}
+	found, err := s.SearchNotes(ctx, "alice", "needle", 50)
+	if err != nil || titles(found) != want {
+		t.Errorf("search = %q, err = %v, want %q", titles(found), err, want)
+	}
+}
+
+func TestConfiguredSuffixIsAlwaysANote(t *testing.T) {
+	s, _ := openTestStoreWithFake(t)
+	ctx := context.Background()
+	if _, err := s.UpdateSettings(ctx, "alice", Settings{"fileSuffix": ".memo"}); err != nil {
+		t.Fatal(err)
+	}
+	newNote(t, s, "alice", "own", "hi", "")
+	notes, err := s.ListNotes(ctx, "alice", "", 0, 0)
+	if err != nil || len(notes) != 1 || notes[0].Title != "own" {
+		t.Errorf("notes = %+v, err = %v, want the .memo note", notes, err)
+	}
+}
+
+// An image indexed by an older version still has an id: saving through it
+// would replace the file with its content decoded as text.
+func TestAnIndexedImageCannotBeOverwritten(t *testing.T) {
+	s, fake := openTestStoreWithFake(t)
+	ctx := context.Background()
+	const png = "\x89PNG\r\n\x1a\n\x00\xff"
+	newNote(t, s, "alice", "own", "hi", "") // creates the folder
+	ns := putRaw(t, s, "alice", "photo.png", png)
+	id, _, _, err := s.indexForPath(ns, "alice", "photo.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := "text"
+	if _, err := s.UpdateNote(ctx, "alice", id, nil, &text, nil, nil); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("update err = %v, want sql.ErrNoRows", err)
+	}
+	if got, _ := fake.Content(authFor("alice"), noteFile("photo.png")); string(got) != png {
+		t.Errorf("image = %q, want it untouched", got)
 	}
 }
