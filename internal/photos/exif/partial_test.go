@@ -13,9 +13,9 @@ import (
 	"github.com/gnacho/ocapps/internal/common/webdav"
 )
 
-// rangeDAV serves data honouring the requested byte range, as OpenCloud does,
+// rangeServer serves data honouring the requested byte range, as OpenCloud does,
 // and records every Range header.
-func rangeDAV(t *testing.T, data []byte) (*webdav.Client, *[]string) {
+func rangeServer(t *testing.T, data []byte) (*webdav.Client, *[]string) {
 	t.Helper()
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,7 +60,7 @@ func TestHuaweiZeroLengthTagKeepsGPS(t *testing.T) {
 	jpeg := append([]byte{0xFF, 0xD8}, app1Exif(buildTiff(ifd0, exifIfd, gps))...)
 	jpeg = append(jpeg, 0xFF, 0xD9)
 
-	dav, _ := rangeDAV(t, jpeg)
+	dav, _ := rangeServer(t, jpeg)
 	st, id := storeWithAsset(t, "/fotos/huawei.jpg", int64(len(jpeg)))
 	w := NewWorker(st, slog.New(slog.DiscardHandler))
 	if err := w.processOne(context.Background(), dav, id, "/fotos/huawei.jpg"); err != nil {
@@ -86,7 +86,7 @@ func TestHuaweiZeroLengthTagKeepsGPS(t *testing.T) {
 // item is located through iinf/iloc in the 256 KB prefix, with no escalation.
 func TestHEICExifFromItemTable(t *testing.T) {
 	data := append(buildHEIC(t), bytes.Repeat([]byte{0xCD, 0xCC, 0x8C, 0x3F}, 1<<19)...)
-	dav, seen := rangeDAV(t, data)
+	dav, seen := rangeServer(t, data)
 	st, id := storeWithAsset(t, "/fotos/op.heic", int64(len(data)))
 	w := NewWorker(st, slog.New(slog.DiscardHandler))
 	if err := w.processOne(context.Background(), dav, id, "/fotos/op.heic"); err != nil {
