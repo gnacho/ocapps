@@ -253,8 +253,13 @@ func TestETagMatchesTheCacheKey(t *testing.T) {
 func TestVideoETagIsDistinctFromTheImageETag(t *testing.T) {
 	const href, etag = "/dav/spaces/s/v.mp4", "etag-1"
 	got := VideoETag(href, etag, 400)
-	if want := `"v` + cacheKey(href, etag, 400) + `"`; got != want {
+	if want := `"v2` + cacheKey(href, etag, 400) + `"`; got != want {
 		t.Fatalf("VideoETag = %s, want %s", got, want)
+	}
+	// The old "v" validator was sent with cacheable redirects to the original
+	// (#214): the current one must not match it.
+	if got == `"v`+cacheKey(href, etag, 400)+`"` {
+		t.Fatal("VideoETag must differ from the pre-#214 validator")
 	}
 	// The "v" prefix is what keeps a poster and an image of the same href
 	// from sharing a validator.

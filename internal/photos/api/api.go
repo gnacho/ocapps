@@ -668,6 +668,13 @@ func (s *Server) thumbHandler(w http.ResponseWriter, r *http.Request) {
 		return false
 	}
 	originalURL := PublicPrefix + "/api/assets/" + r.PathValue("id") + "/original"
+	// A failed thumbnail must not be cached under the ETag the real one will carry
+	// (#214): clients would keep following the redirect after the server can
+	// produce it.
+	uncacheable := func() {
+		w.Header().Del("ETag")
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	if a.MediaType == "video" {
 		// video poster with ffmpeg, on failure the original is served
 		etag := thumb.VideoETag(a.Path, etagFor(a), maxSize)
@@ -677,6 +684,7 @@ func (s *Server) thumbHandler(w http.ResponseWriter, r *http.Request) {
 		file, err := s.thumbs.VideoPoster(r.Context(), dav, a.Path, etagFor(a), maxSize)
 		if err != nil {
 			s.log.Warn("video poster", "id", id, "err", err)
+			uncacheable()
 			http.Redirect(w, r, originalURL, http.StatusFound)
 			return
 		}
@@ -690,6 +698,7 @@ func (s *Server) thumbHandler(w http.ResponseWriter, r *http.Request) {
 	path, err := s.thumbs.Get(r.Context(), dav, a.Path, etagFor(a), maxSize)
 	if err != nil {
 		s.log.Warn("thumb", "id", id, "err", err)
+		uncacheable()
 		http.Redirect(w, r, originalURL, http.StatusFound)
 		return
 	}
