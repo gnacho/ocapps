@@ -54,3 +54,11 @@ func TestCameraNameDropsNULPadding(t *testing.T) {
 		t.Errorf("trimJoin = %q, want %q", got, "DJI FC3582")
 	}
 }
+
+// TestCameraNameCutAtNUL: the GoPro HD2 writes "GoPro\x00" followed by binary
+// garbage in Make.
+func TestCameraNameCutAtNUL(t *testing.T) {
+	if got := trimJoin("GoPro\x00\x00 \x00\x13 d~\xc0 HD2\x00\x04", "HD2"); got != "GoPro HD2" {
+		t.Errorf("trimJoin = %q, want %q", got, "GoPro HD2")
+	}
+}

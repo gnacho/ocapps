@@ -290,8 +290,9 @@ func fillDims(res *store.ExifResult, data []byte) {
 }
 
 func trimJoin(a, b string) string {
-	// DJI pads Make and Model with NUL bytes (#220).
-	a, b = strings.TrimRight(a, "\x00 "), strings.TrimRight(b, "\x00 ")
+	// Make and Model are C strings: DJI pads them with NUL bytes and the GoPro
+	// HD2 leaves binary garbage after the NUL (#220). Keep what precedes it.
+	a, b = cString(a), cString(b)
 	s := a
 	if b != "" && b != a {
 		if s != "" {
@@ -308,4 +309,12 @@ func trimFloat(f float64) string {
 
 func itoa(i int64) string {
 	return strconv.FormatInt(i, 10)
+}
+
+// cString cuts s at its first NUL byte and trims the spaces around it.
+func cString(s string) string {
+	if i := strings.IndexByte(s, 0); i >= 0 {
+		s = s[:i]
+	}
+	return strings.TrimSpace(s)
 }
