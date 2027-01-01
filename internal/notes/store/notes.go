@@ -255,7 +255,7 @@ func (s *Store) ensureDir(ctx context.Context, ns *noteSession, category string)
 }
 
 // collectNoteFiles walks the WebDAV tree under dir (notes-root-relative) and
-// returns the note files (non-collections), skipping .attachments.<id> folders.
+// returns the note files (see isNoteFile), skipping .attachments.<id> folders.
 // When recursive is false only the immediate children of dir are considered.
 func (s *Store) collectNoteFiles(ctx context.Context, ns *noteSession, dir string, recursive bool) ([]webdav.Entry, error) {
 	items, err := ns.dav.Propfind(ctx, ns.href(dir), 1)
@@ -289,11 +289,22 @@ func (s *Store) collectNoteFiles(ctx context.Context, ns *noteSession, dir strin
 				}
 				files = append(files, sub...)
 			}
-		} else {
+		} else if isNoteFile(rel, ns.suffix) {
 			files = append(files, it)
 		}
 	}
 	return files, nil
+}
+
+// isNoteFile reports whether a file is a note. The extensions are the ones
+// Nextcloud Notes accepts, plus the configured suffix. Anything else (images of
+// an imported Markdown export, PDFs) stays in the space but is not a note.
+func isNoteFile(rel, suffix string) bool {
+	switch strings.ToLower(path.Ext(rel)) {
+	case ".md", ".markdown", ".txt", ".org", ".note":
+		return true
+	}
+	return strings.HasSuffix(rel, suffix)
 }
 
 func isAttachmentsFolder(p string) bool {
@@ -455,6 +466,10 @@ func (s *Store) getNote(ctx context.Context, ns *noteSession, user string, id in
 	).Scan(&rel, &favInt)
 	if err != nil {
 		return nil, "", err
+	}
+	// Older versions indexed every file, so an image can still have an id.
+	if !isNoteFile(rel, ns.suffix) {
+		return nil, "", sql.ErrNoRows
 	}
 	data, found, err := ns.dav.GetSmall(ctx, ns.href(rel))
 	if err != nil {

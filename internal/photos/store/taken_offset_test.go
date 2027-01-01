@@ -251,14 +251,12 @@ func TestMigration006RequeuesPhotosAlreadyIndexed(t *testing.T) {
 	if got := pending("/dav/x/done.jpg"); got != 0 {
 		t.Errorf("a live photo has exif_done=%d, want 0: it needs another pass to get its offset", got)
 	}
-	// A deleted row and a video are not worth re-reading: the worker only
-	// processes live images, so queueing them would be a backlog that never
-	// drains and a stats figure that never reaches zero.
+	// A deleted row is not worth re-reading: the worker only processes live
+	// assets, so queueing it would be a backlog that never drains and a stats
+	// figure that never reaches zero. (The video is queued again, but by 009,
+	// see TestMigration009RequeuesVideosWithoutPosition.)
 	if got := pending("/dav/x/gone.jpg"); got != 1 {
 		t.Errorf("a deleted photo has exif_done=%d, want 1 left alone", got)
-	}
-	if got := pending("/dav/x/clip.mp4"); got != 1 {
-		t.Errorf("a video has exif_done=%d, want 1 left alone", got)
 	}
 }
 
