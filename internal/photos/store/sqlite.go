@@ -841,6 +841,9 @@ func (s *Store) OnThisDay(ctx context.Context, owner string, now time.Time, dayR
 	loc := now.Location()
 	thisYear, month, day := now.Year(), int(now.Month()), now.Day()
 	want := dayPairs(month, day, dayRange)
+	// Latest instant a memory can be from: one year ago plus the window.
+	y, m, d := now.In(loc).Date()
+	cutoff := time.Date(y-1, m, d+dayRange+1, 0, 0, 0, 0, loc)
 
 	var conds []string
 	args := []any{owner}
@@ -867,6 +870,11 @@ func (s *Store) OnThisDay(ctx context.Context, owner string, now time.Time, dayR
 		}
 		t := wallClock(a.TakenAt, a.TakenOffset, loc)
 		if t.Year() >= thisYear || !want[[2]int{int(t.Month()), t.Day()}] {
+			continue
+		}
+		// Around New Year the window reaches last December, whose year is already
+		// "before this year": a photo from last week is not a memory (#212).
+		if !t.Before(cutoff) {
 			continue
 		}
 		out = append(out, a)
