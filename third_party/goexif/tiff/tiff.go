@@ -17,6 +17,34 @@ type ReadAtReader interface {
 	io.ReaderAt
 }
 
+// tagSize is the size of an encoded IFD entry.
+const tagSize = 12
+
+// defaultBudget is used when the size of the data is not known.
+const defaultBudget = 4 << 20
+
+// budget is how many bytes of tags may still be decoded. Entries can point at
+// the same bytes, so without a shared limit a small file could ask for many
+// times its own size in memory. Well-formed files do not overlap values; twice
+// the size of the data leaves room for the odd ones.
+type budget int64
+
+func newBudget(r ReadAtReader) *budget {
+	b := budget(defaultBudget)
+	if s, ok := r.(interface{ Size() int64 }); ok {
+		b = budget(2 * s.Size())
+	}
+	return &b
+}
+
+func (b *budget) spend(n int64) bool {
+	if n > int64(*b) {
+		return false
+	}
+	*b -= budget(n)
+	return true
+}
+
 // Tiff provides access to a decoded tiff data structure.
 type Tiff struct {
 	// Dirs is an ordered slice of the tiff's Image File Directories (IFDs).
@@ -68,7 +96,8 @@ func Decode(r io.Reader) (*Tiff, error) {
 
 	// load IFD's
 	var d *Dir
-	prev := offset
+	left := newBudget(buf)
+	seen := map[int32]bool{offset: true}
 	for offset != 0 {
 		// seek to offset
 		_, err := buf.Seek(int64(offset), 0)
@@ -81,17 +110,21 @@ func Decode(r io.Reader) (*Tiff, error) {
 		}
 
 		// load the dir
-		d, offset, err = DecodeDir(buf, t.Order)
+		d, offset, err = decodeDir(buf, t.Order, left)
 		if err != nil {
 			return nil, err
 		}
 
-		if offset == prev {
+		if seen[offset] {
 			return nil, errors.New("tiff: recursive IFD")
 		}
-		prev = offset
+		seen[offset] = true
 
 		t.Dirs = append(t.Dirs, d)
+	}
+
+	if len(t.Dirs) == 0 {
+		return nil, errors.New("tiff: no IFD")
 	}
 
 	return t, nil
@@ -117,6 +150,10 @@ type Dir struct {
 // byte of the IFD. ReadAt offsets should generally be relative to the
 // beginning of the tiff structure (not relative to the beginning of the IFD).
 func DecodeDir(r ReadAtReader, order binary.ByteOrder) (d *Dir, offset int32, err error) {
+	return decodeDir(r, order, newBudget(r))
+}
+
+func decodeDir(r ReadAtReader, order binary.ByteOrder, left *budget) (d *Dir, offset int32, err error) {
 	d = new(Dir)
 
 	// get num of tags in ifd
@@ -128,7 +165,7 @@ func DecodeDir(r ReadAtReader, order binary.ByteOrder) (d *Dir, offset int32, er
 
 	// load tags
 	for n := 0; n < int(nTags); n++ {
-		t, err := DecodeTag(r, order)
+		t, err := decodeTag(r, order, left)
 		if err != nil {
 			return nil, 0, err
 		}

@@ -46,6 +46,11 @@ type Service struct {
 	// killer took the whole service down on a 2 GB container. Cached
 	// thumbnails never touch it, so the common path pays nothing.
 	decodeSem chan struct{}
+	// largeSem lets only one large image through at a time; it is taken before
+	// decodeSem, so large images queue without holding a decode slot.
+	largeSem chan struct{}
+	// videoSem bounds how many ffmpeg processes run at the same time.
+	videoSem chan struct{}
 	// decodeFn is the image decoder; a field so tests can observe the bound
 	// without depending on a slow real decoder.
 	decodeFn func([]byte) (image.Image, error)
@@ -55,6 +60,21 @@ type Service struct {
 // the peak bounded on a small container and the queue short for a grid.
 const maxDecodeConcurrency = 2
 
+// maxDecodePixels is the largest image a thumbnail is made from. Above it the
+// API serves the original, as it does for a format without a decoder.
+// At this size the process peaks at 0.6 GB with a baseline JPEG, 0.9 GB with a
+// PNG and 1.2 GB with a HEIC or a 16-bit PNG.
+const maxDecodePixels = 100_000_000
+
+// maxProgressivePixels is the limit for a progressive JPEG: its decoder keeps
+// every coefficient in memory, 1.9 GB at 100 megapixels without chroma
+// subsampling, which does not fit in a 2 GB container.
+const maxProgressivePixels = 50_000_000
+
+// largePixels is the size from which an image takes largeSem. Phones and most
+// cameras stay below it.
+const largePixels = 25_000_000
+
 func New(cacheDir string) (*Service, error) {
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return nil, err
@@ -62,6 +82,8 @@ func New(cacheDir string) (*Service, error) {
 	return &Service{
 		cacheDir:  cacheDir,
 		decodeSem: make(chan struct{}, maxDecodeConcurrency),
+		largeSem:  make(chan struct{}, 1),
+		videoSem:  make(chan struct{}, maxVideoConcurrency),
 		decodeFn:  decode,
 	}, nil
 }
@@ -76,6 +98,13 @@ func cacheKey(href, etag string, maxSize int) string {
 	h := sha1.Sum([]byte(fmt.Sprintf("%s|%s|%s|%d", cacheVersion, href, etag, maxSize)))
 	return hex.EncodeToString(h[:]) + ".jpg"
 }
+
+// maxVideoConcurrency is how many ffmpeg processes run at once.
+const maxVideoConcurrency = 2
+
+// videoFormats are the containers ffmpeg may open. It picks the format from the
+// content, and a playlist or a manifest would make it open other files.
+const videoFormats = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,mpegvideo,flv,asf,ogg"
 
 // VideoPoster extracts a frame from the video with ffmpeg and caches it as JPEG.
 // Downloads the video to a temporary file (ffmpeg needs to seek inside the file).
@@ -95,11 +124,13 @@ func (s *Service) VideoPoster(ctx context.Context, dav *webdav.Client, href, eta
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return "", err
 	}
-	tmpIn := out + ".in"
-	f, err := os.Create(tmpIn)
+	// Two requests can ask for the same poster at once, so each one works on its
+	// own temporary files.
+	f, err := os.CreateTemp(filepath.Dir(out), key+".*.in")
 	if err != nil {
 		return "", err
 	}
+	tmpIn := f.Name()
 	if _, err := io.Copy(f, io.LimitReader(rc, 2<<30)); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmpIn)
@@ -113,10 +144,15 @@ func (s *Service) VideoPoster(ctx context.Context, dav *webdav.Client, href, eta
 	}
 	defer func() { _ = os.Remove(tmpIn) }()
 
-	tmpOut := out + ".tmp.jpg" // ffmpeg infers the format from the extension
+	if err := acquire(ctx, s.videoSem); err != nil {
+		return "", err
+	}
+	defer func() { <-s.videoSem }()
+
+	tmpOut := tmpIn + ".tmp.jpg" // ffmpeg infers the format from the extension
 	// first attempt at second 1, if the video is shorter, from the beginning
 	for _, ss := range []string{"1", "0"} {
-		cmd := exec.CommandContext(ctx, "ffmpeg", "-y", "-ss", ss, "-i", tmpIn,
+		cmd := exec.CommandContext(ctx, "ffmpeg", "-y", "-format_whitelist", videoFormats, "-ss", ss, "-i", tmpIn,
 			"-frames:v", "1", "-vf", fmt.Sprintf("scale=%d:-1", maxSize), tmpOut)
 		if err := cmd.Run(); err == nil {
 			if st, err := os.Stat(tmpOut); err == nil && st.Size() > 0 {
@@ -139,10 +175,40 @@ func isHEIC(data []byte) bool {
 // photo in irot/imir/clap); the rest goes through the image.Decode registry.
 func decode(data []byte) (image.Image, error) {
 	if isHEIC(data) {
-		return heic.Decode(bytes.NewReader(data), heic.Options{AutoRotate: true})
+		return heic.Decode(bytes.NewReader(data), heic.Options{AutoRotate: true, FrameSizeLimit: maxDecodePixels})
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	return img, err
+}
+
+// pixels reads the size of the image from its header, without decoding it. The
+// decoders reject a file whose image data does not match that header.
+func pixels(data []byte) (int64, error) {
+	var cfg image.Config
+	var err error
+	if isHEIC(data) {
+		cfg, err = heic.DecodeConfig(bytes.NewReader(data))
+	} else {
+		cfg, _, err = image.DecodeConfig(bytes.NewReader(data))
+	}
+	return int64(cfg.Width) * int64(cfg.Height), err
+}
+
+// isProgressiveJPEG looks for the progressive frame header (SOF2). Those bytes
+// cannot appear in compressed image data, where 0xFF is always escaped.
+func isProgressiveJPEG(data []byte) bool {
+	return bytes.HasPrefix(data, []byte{0xFF, 0xD8}) && bytes.Contains(data, []byte{0xFF, 0xC2, 0x00})
+}
+
+// acquire waits for a place in sem, honouring the request context: a client
+// that goes away while queued must not keep a slot or a decode running.
+func acquire(ctx context.Context, sem chan struct{}) error {
+	select {
+	case sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Get returns the path of the cached thumbnail, generating it when needed.
@@ -168,17 +234,62 @@ func (s *Service) Get(ctx context.Context, dav *webdav.Client, href, etag string
 	if err != nil {
 		return "", err
 	}
-	// Wait for a decode slot, honouring the request context: a client that
-	// goes away while queued must not keep a slot or a decode running.
-	select {
-	case s.decodeSem <- struct{}{}:
-	case <-ctx.Done():
-		return "", ctx.Err()
+	dst, err := s.render(ctx, data, maxSize)
+	if err != nil {
+		return "", err
 	}
+
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(filepath.Dir(out), key+".*.tmp")
+	if err != nil {
+		return "", err
+	}
+	tmp := f.Name()
+	err = jpeg.Encode(f, dst, &jpeg.Options{Quality: 80})
+	// the thumbnail is only renamed into the cache when it is complete on disk:
+	// a Close that fails after a good Encode means a truncated file
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	return out, os.Rename(tmp, out)
+}
+
+// render decodes the image and scales it down. The slots are released on
+// return, before the (small) thumbnail is encoded and written. A decoder that
+// panics on a malformed file counts as unsupported: some thumbnails are made
+// outside an HTTP handler, where nothing else would recover.
+func (s *Service) render(ctx context.Context, data []byte, maxSize int) (_ *image.RGBA, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%w: decoder: %v", ErrUnsupported, r)
+		}
+	}()
+	px, err := pixels(data)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
+	}
+	if px > maxDecodePixels || (px > maxProgressivePixels && isProgressiveJPEG(data)) {
+		return nil, fmt.Errorf("%w: image of %d megapixels", ErrUnsupported, px/1_000_000)
+	}
+	if px > largePixels {
+		if err := acquire(ctx, s.largeSem); err != nil {
+			return nil, err
+		}
+		defer func() { <-s.largeSem }()
+	}
+	if err := acquire(ctx, s.decodeSem); err != nil {
+		return nil, err
+	}
+	defer func() { <-s.decodeSem }()
 	img, derr := s.decodeFn(data)
 	if derr != nil {
-		<-s.decodeSem
-		return "", fmt.Errorf("%w: %v", ErrUnsupported, derr)
+		return nil, fmt.Errorf("%w: %v", ErrUnsupported, derr)
 	}
 	// HEIC comes out already rotated (AutoRotate applies irot/imir/clap); the
 	// rest carries the rotation in the EXIF orientation, which the decoder
@@ -207,27 +318,5 @@ func (s *Service) Get(ctx context.Context, dav *webdav.Client, href, etag string
 	// every theme, and dark ink stays readable on it.
 	draw.Draw(dst, dst.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
 	draw.CatmullRom.Scale(dst, dst.Bounds(), img, b, draw.Over, nil)
-	// The full-size decoded image is no longer needed: the slot goes back
-	// before encoding and writing the (small) thumbnail.
-	<-s.decodeSem
-
-	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
-		return "", err
-	}
-	tmp := out + ".tmp"
-	f, err := os.Create(tmp)
-	if err != nil {
-		return "", err
-	}
-	err = jpeg.Encode(f, dst, &jpeg.Options{Quality: 80})
-	// the thumbnail is only renamed into the cache when it is complete on disk:
-	// a Close that fails after a good Encode means a truncated file
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-		return "", err
-	}
-	return out, os.Rename(tmp, out)
+	return dst, nil
 }

@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -82,7 +83,14 @@ func (w *Worker) Run(ctx context.Context, owner string, dav *webdav.Client) erro
 	}
 }
 
-func (w *Worker) processOne(ctx context.Context, dav *webdav.Client, id int64, href string) error {
+func (w *Worker) processOne(ctx context.Context, dav *webdav.Client, id int64, href string) (err error) {
+	// The worker runs outside any HTTP handler: a parser that panics on a
+	// malformed file would stop every module, not just skip one photo.
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("exif parser: %v", r)
+		}
+	}()
 	data, err := dav.GetRange(ctx, href, 0, rangeBytes)
 	if err != nil {
 		return err
