@@ -155,3 +155,33 @@ func TestVideoPoster304(t *testing.T) {
 		t.Fatalf("poster revalidated -> %d, want 304 (without going through ffmpeg)", rr.Code)
 	}
 }
+
+// TestFailedVideoPosterIsNotCacheable: a poster that cannot be generated (bad
+// data, or no ffmpeg) redirects to the original without an ETag and with
+// no-store, so clients do not keep the redirect once the poster works (#214).
+func TestFailedVideoPosterIsNotCacheable(t *testing.T) {
+	davSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		_, _ = w.Write([]byte("not-a-video"))
+	}))
+	defer davSrv.Close()
+
+	s, st, _ := newThumbTestServer(t, webdav.New(davSrv.URL, "u", "t"))
+	id, _, err := st.UpsertByETag(context.Background(), "legacy-owner", "/dav/x/bad.mp4", "e1", "bad.mp4", "video", time.Now(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, PublicPrefix+"/api/assets/"+strconv.FormatInt(id, 10)+"/thumb", nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusFound {
+		t.Fatalf("failed poster -> %d, want 302 to the original", rr.Code)
+	}
+	if got := rr.Header().Get("ETag"); got != "" {
+		t.Errorf("ETag = %q on a failed poster, want none", got)
+	}
+	if got := rr.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q on a failed poster, want no-store", got)
+	}
+}

@@ -13,8 +13,9 @@ func ETag(href, etag string, maxSize int) string {
 	return `"` + cacheKey(href, etag, maxSize) + `"`
 }
 
-// VideoETag: same as ETag for the video poster (same "v" prefix used by
-// VideoPoster in its cache key).
+// VideoETag: same as ETag for the video poster. The "v2" prefix differs from the
+// "v" one that used to be sent with cacheable redirects to the original (#214),
+// so clients holding one revalidate to the real poster instead of a 304.
 func VideoETag(href, etag string, maxSize int) string {
-	return `"v` + cacheKey(href, etag, maxSize) + `"`
+	return `"v2` + cacheKey(href, etag, maxSize) + `"`
 }
