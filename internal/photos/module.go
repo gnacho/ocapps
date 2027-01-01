@@ -54,6 +54,7 @@ type Module struct {
 	validator *auth.GraphValidator
 
 	apiSrv *api.Server
+	geo    *geo.Geocoder
 	reg    *registry
 	sched  *scheduler
 	hub    *live.Hub
@@ -150,7 +151,7 @@ func New(cfg *config.Config, log *slog.Logger, gv *auth.GraphValidator) (*Module
 	return &Module{
 		cfg: pcfg, dataDir: dataDir, log: log,
 		st: st, secret: secret, validator: validator,
-		apiSrv: srv, reg: reg, sched: sched, hub: hub,
+		apiSrv: srv, geo: geocoder, reg: reg, sched: sched, hub: hub,
 	}, nil
 }
 
@@ -192,6 +193,7 @@ func (m *Module) Healthy() error {
 // on activity + ticker + session purge). It returns when ctx is cancelled.
 func (m *Module) Run(ctx context.Context) error {
 	defer func() { _ = m.st.Close() }()
+	defer m.geo.Close() // before the store: the queue may be writing a name
 	m.seedUsers(ctx)
 	m.backfill(ctx)
 	m.sched.run(ctx)
