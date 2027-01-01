@@ -242,6 +242,26 @@ func TestParseExifFields(t *testing.T) {
 	assertFields(t, res)
 }
 
+// TestParseExifNullIsland: DJI cameras write a (0,0) GPS when they have no fix.
+// It must not become a position in the Gulf of Guinea (#218).
+func TestParseExifNullIsland(t *testing.T) {
+	fix := exifFix
+	fix.LatDeg, fix.LatMin, fix.LatSec = 0, 0, 0
+	fix.LonDeg, fix.LonMin, fix.LonSec = 0, 0, 0
+	x, err := exif.Decode(bytes.NewReader(buildExifTiff(fix)))
+	if err != nil {
+		t.Fatalf("exif.Decode(raw TIFF): %v", err)
+	}
+	res := store.ExifResult{}
+	parseExif(x, &res)
+	if res.Lat != nil || res.Lon != nil {
+		t.Fatalf("a (0,0) fix must be dropped, got %v,%v", *res.Lat, *res.Lon)
+	}
+	if res.Camera != "Go TestCam" {
+		t.Errorf("the rest of the EXIF must still be read, camera = %q", res.Camera)
+	}
+}
+
 // test HEIC with the EXIF embedded as a container item.
 func buildHEIC(t *testing.T) []byte {
 	t.Helper()
