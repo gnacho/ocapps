@@ -49,6 +49,8 @@ type Service struct {
 	// largeSem lets only one large image through at a time; it is taken before
 	// decodeSem, so large images queue without holding a decode slot.
 	largeSem chan struct{}
+	// videoSem bounds how many ffmpeg processes run at the same time.
+	videoSem chan struct{}
 	// decodeFn is the image decoder; a field so tests can observe the bound
 	// without depending on a slow real decoder.
 	decodeFn func([]byte) (image.Image, error)
@@ -81,6 +83,7 @@ func New(cacheDir string) (*Service, error) {
 		cacheDir:  cacheDir,
 		decodeSem: make(chan struct{}, maxDecodeConcurrency),
 		largeSem:  make(chan struct{}, 1),
+		videoSem:  make(chan struct{}, maxVideoConcurrency),
 		decodeFn:  decode,
 	}, nil
 }
@@ -95,6 +98,13 @@ func cacheKey(href, etag string, maxSize int) string {
 	h := sha1.Sum([]byte(fmt.Sprintf("%s|%s|%s|%d", cacheVersion, href, etag, maxSize)))
 	return hex.EncodeToString(h[:]) + ".jpg"
 }
+
+// maxVideoConcurrency is how many ffmpeg processes run at once.
+const maxVideoConcurrency = 2
+
+// videoFormats are the containers ffmpeg may open. It picks the format from the
+// content, and a playlist or a manifest would make it open other files.
+const videoFormats = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,mpegvideo,flv,asf,ogg"
 
 // VideoPoster extracts a frame from the video with ffmpeg and caches it as JPEG.
 // Downloads the video to a temporary file (ffmpeg needs to seek inside the file).
@@ -114,11 +124,13 @@ func (s *Service) VideoPoster(ctx context.Context, dav *webdav.Client, href, eta
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return "", err
 	}
-	tmpIn := out + ".in"
-	f, err := os.Create(tmpIn)
+	// Two requests can ask for the same poster at once, so each one works on its
+	// own temporary files.
+	f, err := os.CreateTemp(filepath.Dir(out), key+".*.in")
 	if err != nil {
 		return "", err
 	}
+	tmpIn := f.Name()
 	if _, err := io.Copy(f, io.LimitReader(rc, 2<<30)); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmpIn)
@@ -132,10 +144,15 @@ func (s *Service) VideoPoster(ctx context.Context, dav *webdav.Client, href, eta
 	}
 	defer func() { _ = os.Remove(tmpIn) }()
 
-	tmpOut := out + ".tmp.jpg" // ffmpeg infers the format from the extension
+	if err := acquire(ctx, s.videoSem); err != nil {
+		return "", err
+	}
+	defer func() { <-s.videoSem }()
+
+	tmpOut := tmpIn + ".tmp.jpg" // ffmpeg infers the format from the extension
 	// first attempt at second 1, if the video is shorter, from the beginning
 	for _, ss := range []string{"1", "0"} {
-		cmd := exec.CommandContext(ctx, "ffmpeg", "-y", "-ss", ss, "-i", tmpIn,
+		cmd := exec.CommandContext(ctx, "ffmpeg", "-y", "-format_whitelist", videoFormats, "-ss", ss, "-i", tmpIn,
 			"-frames:v", "1", "-vf", fmt.Sprintf("scale=%d:-1", maxSize), tmpOut)
 		if err := cmd.Run(); err == nil {
 			if st, err := os.Stat(tmpOut); err == nil && st.Size() > 0 {
@@ -225,11 +242,11 @@ func (s *Service) Get(ctx context.Context, dav *webdav.Client, href, etag string
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return "", err
 	}
-	tmp := out + ".tmp"
-	f, err := os.Create(tmp)
+	f, err := os.CreateTemp(filepath.Dir(out), key+".*.tmp")
 	if err != nil {
 		return "", err
 	}
+	tmp := f.Name()
 	err = jpeg.Encode(f, dst, &jpeg.Options{Quality: 80})
 	// the thumbnail is only renamed into the cache when it is complete on disk:
 	// a Close that fails after a good Encode means a truncated file
