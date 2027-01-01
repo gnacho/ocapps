@@ -320,6 +320,11 @@ func (s *Scanner) ScanTree(ctx context.Context, owner string, space Space, roots
 				store.Space{ID: space.ID, Name: space.Name, Type: space.Type})
 			tUpsert += time.Since(upStart)
 			if err != nil {
+				if ctx.Err() != nil {
+					// cancelled (shutdown or deadline of the space): every
+					// write left in the listing would fail the same way (#229)
+					return fmt.Errorf("scan of %q aborted (no soft-delete): %w", owner, ctx.Err())
+				}
 				s.log.Error("upsert", "owner", owner, "path", p, "err", err)
 				continue
 			}

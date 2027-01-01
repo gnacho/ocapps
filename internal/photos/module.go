@@ -192,12 +192,36 @@ func (m *Module) Healthy() error {
 // single-tenant index when applicable (H8 §5.3) and runs the scheduler (scans
 // on activity + ticker + session purge). It returns when ctx is cancelled.
 func (m *Module) Run(ctx context.Context) error {
-	defer func() { _ = m.st.Close() }()
-	defer m.geo.Close() // before the store: the queue may be writing a name
 	m.seedUsers(ctx)
 	m.backfill(ctx)
 	m.sched.run(ctx)
+	m.shutdown()
 	return nil
+}
+
+// drainTimeout bounds how long the shutdown waits for the scans and the EXIF
+// jobs to notice the cancellation. It stays below the 10 s budget of the
+// process shutdown (cmd/ocapps), which has to cover HTTP and the other modules.
+const drainTimeout = 8 * time.Second
+
+// shutdown waits for every goroutine that writes to the store (scans plus
+// their EXIF pass, the on-demand EXIF backlog, the place names queue) and only
+// then closes it. Closing it first turned each in-flight write into a
+// "sql: database is closed" ERROR (#229). If something does not return in
+// time the store is left open: the process is about to exit, SQLite is crash
+// safe, and a stuck write is better than a burst of failed ones.
+func (m *Module) shutdown() {
+	deadline := time.Now().Add(drainTimeout)
+	drained := m.sched.wait(time.Until(deadline))
+	if !m.apiSrv.StopBackground(time.Until(deadline)) {
+		drained = false
+	}
+	m.geo.Close()
+	if !drained {
+		m.log.Warn("photos: background jobs did not stop in time, the store is left open", "timeout", drainTimeout)
+		return
+	}
+	_ = m.st.Close()
 }
 
 // seedUsers seeds the sessions of the users with an app token

@@ -118,10 +118,17 @@ func withOwner(ctx context.Context, owner string) context.Context {
 }
 
 type Server struct {
-	st        *store.Store
-	exif      *exif.Worker // optional: on-demand EXIF queue
-	exifMu    sync.Mutex
-	exifBusy  map[string]bool
+	st       *store.Store
+	exif     *exif.Worker // optional: on-demand EXIF queue
+	exifMu   sync.Mutex
+	exifBusy map[string]bool
+	// Background jobs started by requests (the EXIF backlog). They live past
+	// the request, so the module cancels and waits for them before closing
+	// the store (#229). Guarded by exifMu.
+	bgCtx     context.Context
+	bgCancel  context.CancelFunc
+	bgWG      sync.WaitGroup
+	bgStopped bool
 	thumbs    *thumb.Service
 	geo       placeNamer           // nil = places keep only the names already cached
 	validator *auth.GraphValidator // nil = static token only
@@ -149,6 +156,46 @@ func New(st *store.Store, th *thumb.Service, gc *geo.Geocoder, v *auth.GraphVali
 // SetExifWorker enables POST /api/admin/exif. Without a worker the route
 // responds 503.
 func (s *Server) SetExifWorker(w *exif.Worker) { s.exif = w }
+
+// goBackground runs fn in a goroutine tied to the lifetime of the server, not
+// of the request. It returns false, without running fn, once StopBackground
+// has been called.
+func (s *Server) goBackground(fn func(ctx context.Context)) bool {
+	s.exifMu.Lock()
+	defer s.exifMu.Unlock()
+	if s.bgStopped {
+		return false
+	}
+	if s.bgCtx == nil {
+		s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
+	}
+	ctx := s.bgCtx
+	s.bgWG.Add(1)
+	go func() {
+		defer s.bgWG.Done()
+		fn(ctx)
+	}()
+	return true
+}
+
+// StopBackground cancels the background jobs, refuses new ones and waits up to
+// timeout for the running ones to return. It reports whether they all did.
+func (s *Server) StopBackground(timeout time.Duration) bool {
+	s.exifMu.Lock()
+	s.bgStopped = true
+	if s.bgCancel != nil {
+		s.bgCancel()
+	}
+	s.exifMu.Unlock()
+	done := make(chan struct{})
+	go func() { s.bgWG.Wait(); close(done) }()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
 
 // SetHub enables GET /api/stream and the publication of changes. Without a hub
 // (tests, degraded module) the stream responds 503 and the mutations publish
@@ -1206,20 +1253,27 @@ func (s *Server) exifBacklog(w http.ResponseWriter, r *http.Request) {
 		s.log.Info("exif backlog: every image queued again", "owner", owner, "assets", n)
 	}
 
-	go func() {
+	started := s.goBackground(func(bg context.Context) {
 		defer func() {
 			s.exifMu.Lock()
 			delete(s.exifBusy, owner)
 			s.exifMu.Unlock()
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+		ctx, cancel := context.WithTimeout(bg, 2*time.Hour)
 		defer cancel()
 		if err := s.exif.Run(ctx, owner, dav); err != nil {
 			s.log.Warn("exif backlog", "owner", owner, "err", err)
 		}
 		// The dates and the GPS change: let the open tabs reload.
 		s.publishOwner(owner, "", TopicPhotos)
-	}()
+	})
+	if !started {
+		s.exifMu.Lock()
+		delete(s.exifBusy, owner)
+		s.exifMu.Unlock()
+		http.Error(w, "shutting down", http.StatusServiceUnavailable)
+		return
+	}
 	resp := map[string]any{"status": "exif queued"}
 	if reset > 0 {
 		resp["queued"] = reset

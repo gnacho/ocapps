@@ -61,7 +61,9 @@ func (w *Worker) Run(ctx context.Context, owner string, dav *webdav.Client) erro
 		}
 		batch, err := w.store.PendingExif(ctx, owner, 50)
 		if err != nil {
-			w.log.Error("pending exif", "owner", owner, "err", err)
+			if ctx.Err() == nil {
+				w.log.Error("pending exif", "owner", owner, "err", err)
+			}
 			return nil
 		}
 		if len(batch) == 0 {
@@ -78,6 +80,11 @@ func (w *Worker) Run(ctx context.Context, owner string, dav *webdav.Client) erro
 			if err := process(); err != nil {
 				if errors.Is(err, webdav.ErrUnauthorized) {
 					return err
+				}
+				if ctx.Err() != nil {
+					// cancelled (shutdown or timeout): the read was cut, not
+					// failed, so the asset stays pending for the next run
+					return nil
 				}
 				w.log.Warn("exif failed", "owner", owner, "path", a.Path, "err", err)
 				// mark it as processed so it is not retried in a loop, but keep
