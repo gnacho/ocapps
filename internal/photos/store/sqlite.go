@@ -21,6 +21,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -414,7 +415,7 @@ func (s *Store) SoftDeleteLostSpaces(ctx context.Context, owner string, visible 
 }
 
 // SoftDeleteExcept marks as deleted the live assets OF THE OWNER that fall under
-// prefix and whose etag is not in seen. It never touches rows of other owners nor
+// prefix and whose path is not in seen. It never touches rows of other owners nor
 // of other paths of the same owner: a scan that walks one folder cannot delete
 // what lives outside it (issue #36: a non-existent root left the owner index at
 // zero because the soft-delete was global to the owner).
@@ -423,17 +424,23 @@ func (s *Store) SoftDeleteExcept(ctx context.Context, owner, prefix string, seen
 }
 
 // SoftDeleteExceptPrefixes is SoftDeleteExcept for several prefixes (#187):
-// the rows that fall under ANY of them and whose etag is not in seen are
+// the rows that fall under ANY of them and whose path is not in seen are
 // retired. An empty prefix covers the whole owner (the old whole-space scan);
 // rows outside every prefix are never touched, so scanning "Fotos" and
-// "Familia" cannot delete what lives in "Camera".
-func (s *Store) SoftDeleteExceptPrefixes(ctx context.Context, owner string, prefixes []string, seen map[string]bool) (int, error) {
+// "Familia" cannot delete what lives in "Camera". Neither are the rows under
+// unread, the folders that could not be listed.
+//
+// A file that moved keeps its etag, so the row it had passes its favourite and
+// archived flags, tags and albums on to the row of its new path.
+func (s *Store) SoftDeleteExceptPrefixes(ctx context.Context, owner string, prefixes []string, seen map[string]bool, unread ...string) (int, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, path, etag FROM assets WHERE owner = ? AND deleted_at IS NULL`, owner)
 	if err != nil {
 		return 0, err
 	}
 	var stale []int64
+	etags := map[int64]string{} // of the stale rows
+	moved := map[string]int64{} // etag -> row seen in this scan
 	for rows.Next() {
 		var id int64
 		var path, etag string
@@ -448,21 +455,44 @@ func (s *Store) SoftDeleteExceptPrefixes(ctx context.Context, owner string, pref
 				break
 			}
 		}
-		if !covered {
+		if seen[path] {
+			moved[etag] = id
 			continue
 		}
-		if !seen[etag] {
-			stale = append(stale, id)
+		if !covered || slices.ContainsFunc(unread, func(dir string) bool { return strings.HasPrefix(path, dir) }) {
+			continue
 		}
+		stale = append(stale, id)
+		etags[id] = etag
 	}
 	_ = rows.Close()
 	now := time.Now().Unix()
 	for _, id := range stale {
+		if to, ok := moved[etags[id]]; ok && etags[id] != "" {
+			if err := s.inheritMarks(ctx, id, to); err != nil {
+				return 0, err
+			}
+		}
 		if _, err := s.db.ExecContext(ctx, `UPDATE assets SET deleted_at=? WHERE id=?`, now, id); err != nil {
 			return 0, err
 		}
 	}
 	return len(stale), nil
+}
+
+// inheritMarks adds what the user set on one asset to another.
+func (s *Store) inheritMarks(ctx context.Context, from, to int64) error {
+	for _, q := range []string{
+		`UPDATE assets SET is_favorite = MAX(is_favorite, (SELECT is_favorite FROM assets WHERE id=?1)),
+			is_archived = MAX(is_archived, (SELECT is_archived FROM assets WHERE id=?1)) WHERE id=?2`,
+		`INSERT OR IGNORE INTO asset_tags (asset_id, tag) SELECT ?2, tag FROM asset_tags WHERE asset_id=?1`,
+		`INSERT OR IGNORE INTO album_assets (album_id, asset_id, added_at) SELECT album_id, ?2, added_at FROM album_assets WHERE asset_id=?1`,
+	} {
+		if _, err := s.db.ExecContext(ctx, q, from, to); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // PendingExif returns assets of the owner without processed EXIF (worker

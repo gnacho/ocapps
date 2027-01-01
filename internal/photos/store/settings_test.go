@@ -425,7 +425,7 @@ func TestSoftDeleteExceptPrefixes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	seen := map[string]bool{"e0": true, "e2": true}
+	seen := map[string]bool{"/dav/spaces/s$p1/Fotos/a.jpg": true, "/dav/spaces/s$p1/Familia/b.jpg": true}
 	n, err := st.SoftDeleteExceptPrefixes(ctx, "alice", []string{"/dav/spaces/s$p1/Fotos/", "/dav/spaces/s$p1/Familia/"}, seen)
 	if err != nil {
 		t.Fatal(err)

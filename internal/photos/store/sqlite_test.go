@@ -70,7 +70,7 @@ func TestStoreRoundtrip(t *testing.T) {
 	}
 
 	// soft-delete of what was not seen
-	n, err := st.SoftDeleteExcept(ctx, owner, "", map[string]bool{"e0b": true})
+	n, err := st.SoftDeleteExcept(ctx, owner, "", map[string]bool{"/dav/spaces/x/IMG_A.jpg": true})
 	if err != nil || n != 2 {
 		t.Fatalf("softdelete: %d %v", n, err)
 	}
