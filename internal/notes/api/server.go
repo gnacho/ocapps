@@ -579,6 +579,7 @@ func (s *Server) handleGetNotes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(notes) == 0 {
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode([]interface{}{})
 		return

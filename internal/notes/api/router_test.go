@@ -910,6 +910,11 @@ func TestRouterGetNotesEmptyList(t *testing.T) {
 	if etag := w.Header().Get("ETag"); etag != "" {
 		t.Fatalf("ETag = %q, an empty list must not carry one", etag)
 	}
+	// Without the header Go sniffs "[]" as text/plain, and the web extension
+	// reads a body that is not JSON as a route missing from the proxy.
+	if ct := w.Header().Get("Content-Type"); ct != "application/json" {
+		t.Errorf("empty list Content-Type = %q, want application/json", ct)
+	}
 }
 
 func TestCredentialParsing(t *testing.T) {
