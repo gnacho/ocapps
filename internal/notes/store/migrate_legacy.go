@@ -105,11 +105,11 @@ func (s *Store) MigrateLegacyNotes(ctx context.Context, user string, dryRun bool
 				favInt = 1
 			}
 			// INSERT OR REPLACE preserves the legacy id (indexForPath would
-			// AUTOINCREMENT a fresh one) and, thanks to UNIQUE(user, path), is
+			// AUTOINCREMENT a fresh one) and, thanks to UNIQUE(user, root, path), is
 			// safe to re-run without duplicating the entry.
 			if _, err := s.db.Exec(
-				`INSERT OR REPLACE INTO notes_index (id, user, path, favorite, deleted_at) VALUES (?,?,?,?,?)`,
-				n.ID, user, rel, favInt, n.DeletedAt,
+				`INSERT OR REPLACE INTO notes_index (id, user, root, path, favorite, deleted_at) VALUES (?,?,?,?,?,?)`,
+				n.ID, user, ns.root, rel, favInt, n.DeletedAt,
 			); err != nil {
 				return nil, err
 			}

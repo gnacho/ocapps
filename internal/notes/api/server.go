@@ -673,24 +673,6 @@ func (s *Server) handleGetNote(w http.ResponseWriter, r *http.Request, id int64)
 
 func (s *Server) handleUpdateNote(w http.ResponseWriter, r *http.Request, id int64) {
 	user := currentUser(r)
-	note, err := s.store.GetNote(r.Context(), user, id)
-	if err == sql.ErrNoRows {
-		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
-		return
-	}
-	if err != nil {
-		http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
-		return
-	}
-
-	expectedEtag := strings.Trim(r.Header.Get("If-Match"), "\"")
-	if expectedEtag != "" && expectedEtag != note.Etag {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusPreconditionFailed)
-		_ = json.NewEncoder(w).Encode(note)
-		return
-	}
-
 	var input struct {
 		Title    *string  `json:"title"`
 		Content  *string  `json:"content"`
@@ -706,7 +688,22 @@ func (s *Server) handleUpdateNote(w http.ResponseWriter, r *http.Request, id int
 		favorite = &input.Favorite.Value
 	}
 
-	updated, err := s.store.UpdateNote(r.Context(), user, id, input.Title, input.Content, input.Category, favorite)
+	etag := strings.Trim(r.Header.Get("If-Match"), "\"")
+	updated, err := s.store.UpdateNoteIfMatch(r.Context(), user, id, etag, input.Title, input.Content, input.Category, favorite)
+	if errors.Is(err, store.ErrConflict) {
+		// The answer carries the current note, so the client can keep both.
+		var note *store.Note
+		if note, err = s.store.GetNote(r.Context(), user, id); err == nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusPreconditionFailed)
+			_ = json.NewEncoder(w).Encode(note)
+			return
+		}
+	}
+	if err == sql.ErrNoRows {
+		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+		return
+	}
 	if err != nil {
 		slog.Warn("notes: update failed", "note", id, "err", err)
 		http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)

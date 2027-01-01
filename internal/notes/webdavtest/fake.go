@@ -234,7 +234,12 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, t *memTree, key str
 		http.Error(w, "read body", http.StatusBadRequest)
 		return
 	}
-	_, existed := t.entries[key]
+	old, existed := t.entries[key]
+	if match := r.Header.Get("If-Match"); (match != "" && (!existed || match != `"`+old.etag+`"`)) ||
+		(r.Header.Get("If-None-Match") == "*" && existed) {
+		w.WriteHeader(http.StatusPreconditionFailed)
+		return
+	}
 	t.entries[key] = &memEntry{
 		isDir:    false,
 		content:  body,
@@ -294,6 +299,11 @@ func (s *Server) move(w http.ResponseWriter, r *http.Request, t *memTree, key st
 	}
 	if _, ok := t.entries[key]; !ok {
 		http.NotFound(w, r)
+		return
+	}
+
+	if _, ok := t.entries[destRel]; ok && r.Header.Get("Overwrite") == "F" {
+		w.WriteHeader(http.StatusPreconditionFailed)
 		return
 	}
 

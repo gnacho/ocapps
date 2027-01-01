@@ -35,6 +35,10 @@ var ErrUnauthorized = errors.New("webdav: credential rejected (401/403)")
 // had happened was reading the text of the error in the journal (issue #37).
 var ErrNotFound = errors.New("resource not found")
 
+// ErrPrecondition is a 412: the file changed since the ETag the caller sent, or
+// something already exists where nothing should be overwritten.
+var ErrPrecondition = errors.New("precondition failed")
+
 // sharedHTTP is the *http.Client of every Client: in multi-tenant mode one
 // Client is created per user session and sharing the transport avoids leaking
 // connection pools (H8).
@@ -431,6 +435,21 @@ func (c *Client) Download(ctx context.Context, href string) (io.ReadCloser, stri
 // Put writes a small file to WebDAV (XMP sidecars). It replaces the content if
 // it already exists.
 func (c *Client) Put(ctx context.Context, href, contentType string, body []byte) error {
+	return c.put(ctx, href, contentType, body, "", "")
+}
+
+// PutNew writes a file only if nothing exists at href (ErrPrecondition).
+func (c *Client) PutNew(ctx context.Context, href, contentType string, body []byte) error {
+	return c.put(ctx, href, contentType, body, "If-None-Match", "*")
+}
+
+// PutIfMatch replaces a file only if it still has the given unquoted ETag
+// (ErrPrecondition).
+func (c *Client) PutIfMatch(ctx context.Context, href, contentType string, body []byte, etag string) error {
+	return c.put(ctx, href, contentType, body, "If-Match", `"`+etag+`"`)
+}
+
+func (c *Client) put(ctx context.Context, href, contentType string, body []byte, condition, value string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.FileURL(href), bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -438,12 +457,18 @@ func (c *Client) Put(ctx context.Context, href, contentType string, body []byte)
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
+	if condition != "" {
+		req.Header.Set(condition, value)
+	}
 	c.authorize(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusPreconditionFailed {
+		return fmt.Errorf("%w: %s", ErrPrecondition, href)
+	}
 	if resp.StatusCode >= 300 {
 		return statusErr("put", href, resp.Status, resp.StatusCode)
 	}
@@ -518,9 +543,8 @@ func (c *Client) Delete(ctx context.Context, href string) error {
 	return nil
 }
 
-// Move renames/moves a resource from one href to another. It always overwrites
-// the destination: the only caller (a note rename/recategorize) always wants
-// to replace.
+// Move renames/moves a resource from one href to another. It never overwrites:
+// an existing destination is ErrPrecondition.
 func (c *Client) Move(ctx context.Context, from, to string) error {
 	req, err := http.NewRequestWithContext(ctx, "MOVE", c.FileURL(from), nil)
 	if err != nil {
@@ -528,7 +552,7 @@ func (c *Client) Move(ctx context.Context, from, to string) error {
 	}
 	c.authorize(req)
 	req.Header.Set("Destination", c.FileURL(to))
-	req.Header.Set("Overwrite", "T")
+	req.Header.Set("Overwrite", "F")
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
@@ -539,6 +563,9 @@ func (c *Client) Move(ctx context.Context, from, to string) error {
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		return fmt.Errorf("%w: %s", ErrNotFound, from)
+	}
+	if resp.StatusCode == http.StatusPreconditionFailed {
+		return fmt.Errorf("%w: %s", ErrPrecondition, to)
 	}
 	return statusErr("move", from, resp.Status, resp.StatusCode)
 }
