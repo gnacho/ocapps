@@ -47,6 +47,13 @@ type scheduler struct {
 	scanning map[string]bool
 	lastScan map[string]time.Time
 	queue    chan string
+
+	// scans tracks the scan goroutines, so the module can wait for them
+	// before closing the store on shutdown (#229).
+	scans sync.WaitGroup
+
+	// scanHook, when set, runs at the start of every scanOne (tests only).
+	scanHook func(ctx context.Context, owner string)
 }
 
 func newScheduler(reg *registry, st *store.Store, exifW *exif.Worker, root string, every time.Duration, log *slog.Logger) *scheduler {
@@ -165,13 +172,46 @@ func (s *scheduler) run(ctx context.Context) {
 			s.mu.Lock()
 			delete(s.queued, owner)
 			s.mu.Unlock()
+			// Add happens here, in the only goroutine that can start scans,
+			// before run returns: wait() never races with a late Add.
+			s.scans.Add(1)
 			go func() {
-				s.maxPar <- struct{}{} // global semaphore: 2 concurrent scans
+				defer s.scans.Done()
+				select {
+				case s.maxPar <- struct{}{}: // global semaphore: 2 concurrent scans
+				case <-ctx.Done():
+					return
+				}
 				defer func() { <-s.maxPar }()
 				s.scanOne(ctx, owner)
 			}()
 		}
 	}
+}
+
+// wait blocks until the scan goroutines return or the timeout expires, and
+// reports whether they all returned. It is meant for the shutdown, after the
+// context given to run has been cancelled.
+func (s *scheduler) wait(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() { s.scans.Wait(); close(done) }()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+// interrupted reports whether the scan of owner stopped because the process is
+// shutting down, and if so logs it at DEBUG: a cancelled scan is picked up
+// again by the next one, it is not an incident (#229).
+func (s *scheduler) interrupted(ctx context.Context, owner string, err error) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	s.log.Debug("scan interrupted by shutdown", "owner", owner, "err", err)
+	return true
 }
 
 // scanOne runs the scan plus EXIF of one owner with the credential of its
@@ -191,6 +231,9 @@ func (s *scheduler) scanOne(ctx context.Context, owner string) {
 		delete(s.scanning, owner)
 		s.mu.Unlock()
 	}()
+	if s.scanHook != nil {
+		s.scanHook(ctx, owner)
+	}
 
 	sess := s.reg.get(owner)
 	if sess == nil {
@@ -201,10 +244,12 @@ func (s *scheduler) scanOne(ctx context.Context, owner string) {
 
 	spaces, err := s.reg.resolveSpaces(sctx, sess, owner)
 	if err != nil {
-		if errors.Is(err, webdav.ErrUnauthorized) {
+		switch {
+		case errors.Is(err, webdav.ErrUnauthorized):
 			s.reg.markExpired(owner)
 			s.log.Info("scan postponed: expired token, it will resume on the next activity", "owner", owner)
-		} else {
+		case s.interrupted(ctx, owner, err):
+		default:
 			s.log.Error("scan: spaces not resolvable", "owner", owner, "err", err)
 		}
 		return
@@ -226,7 +271,9 @@ func (s *scheduler) scanOne(ctx context.Context, owner string) {
 	// wrong tree, so the pass is abandoned and retried on the next activity.
 	roots, ignored, err := s.st.ScanRootsFor(ctx, owner, s.defaultRoot)
 	if err != nil {
-		s.log.Error("scan: scan roots not readable", "owner", owner, "err", err)
+		if !s.interrupted(ctx, owner, err) {
+			s.log.Error("scan: scan roots not readable", "owner", owner, "err", err)
+		}
 		return
 	}
 
@@ -243,6 +290,9 @@ func (s *scheduler) scanOne(ctx context.Context, owner string) {
 				s.reg.markExpired(owner)
 				s.log.Info("scan postponed: expired token, it will resume on the next activity", "owner", owner)
 				return // does NOT count as lastScan: it is retried on fresh activity
+			}
+			if s.interrupted(ctx, owner, err) {
+				return // does NOT count as lastScan either
 			}
 			s.log.Error("scan", "owner", owner, "space", d.Name, "err", err, "duration", time.Since(started).Round(time.Second))
 			complete = false
@@ -265,6 +315,9 @@ func (s *scheduler) scanOne(ctx context.Context, owner string) {
 		}
 		if n, err := s.st.SoftDeleteOutsideRoots(ctx, owner,
 			index.ScanPrefix(space.WebDAVURL, ""), rootPrefixes); err != nil {
+			if s.interrupted(ctx, owner, err) {
+				return
+			}
 			s.log.Error("scan: leftovers of a previous root not retired", "owner", owner, "space", d.Name, "err", err)
 		} else if n > 0 {
 			// WARN, not INFO (#157). This is the only trace of a library going
@@ -280,6 +333,10 @@ func (s *scheduler) scanOne(ctx context.Context, owner string) {
 				"hint", "they come back if the scan root is widened again")
 			s.publishIndexChange(owner)
 		}
+	}
+	if ctx.Err() != nil {
+		s.interrupted(ctx, owner, ctx.Err())
+		return
 	}
 	// A space the owner lost access to is never walked, so its rows would stay
 	// alive forever (issue #70). It is pruned only when every selected space
@@ -311,7 +368,7 @@ func (s *scheduler) scanOne(ctx context.Context, owner string) {
 	// completed leaves it NULL, which is a different and equally honest
 	// answer.
 	if complete {
-		if err := s.st.MarkScanned(ctx, owner, time.Now()); err != nil {
+		if err := s.st.MarkScanned(ctx, owner, time.Now()); err != nil && !s.interrupted(ctx, owner, err) {
 			s.log.Error("scan: completion not recorded", "owner", owner, "err", err)
 		}
 	}
