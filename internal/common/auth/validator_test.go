@@ -438,3 +438,35 @@ func TestCacheIsBounded(t *testing.T) {
 		t.Fatal("positive entry evicted by negative flood")
 	}
 }
+
+// TestValidateSurvivesACancelledLeader: the requests that share a lookup still
+// get their answer when the one that started it is cancelled.
+func TestValidateSurvivesACancelledLeader(t *testing.T) {
+	asked, answer := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(asked)
+		<-answer
+		_, _ = w.Write([]byte(`{"id":"u1","onPremisesSamAccountName":"alice"}`))
+	}))
+	defer srv.Close()
+	v := NewGraphValidator(srv.URL, MultiTenant(), slog.New(slog.DiscardHandler))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	results := make(chan bool, 2)
+	validate := func(ctx context.Context) {
+		_, ok := v.Validate(ctx, Credential{Bearer: "tok"})
+		results <- ok
+	}
+	go validate(ctx)
+	<-asked
+	go validate(context.Background())
+	time.Sleep(20 * time.Millisecond) // let it join the lookup
+	cancel()
+	time.Sleep(20 * time.Millisecond)
+	close(answer)
+	for range 2 {
+		if !<-results {
+			t.Error("a valid token was rejected because another request was cancelled")
+		}
+	}
+}

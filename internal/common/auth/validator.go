@@ -239,7 +239,9 @@ func (v *GraphValidator) Validate(ctx context.Context, c Credential) (*User, boo
 			}
 			return fetchResult{user: u, valid: true}, nil
 		}
-		u, ok, rejected := v.fetch(ctx, c)
+		// Other requests wait for this answer, so the client that asked first
+		// cannot cancel it by leaving. The HTTP client has its own timeout.
+		u, ok, rejected := v.fetch(context.WithoutCancel(ctx), c)
 		// M7: the negative cache only applies to an explicit REJECTION from
 		// Graph (401/403). A network failure or a 5xx is NOT cached: the down
 		// IdP must not poison the cache for 30 s and turn a glitch into an outage.
