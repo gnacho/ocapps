@@ -1,5 +1,6 @@
 // Package exif - worker that extracts EXIF with Range requests (first 256 KB,
-// enough for the EXIF header of most JPEG/TIFF files). HEIC/HEIF carry the Exif
+// enough for the EXIF header of most JPEG/TIFF files). Videos get only their
+// position, read from the MP4/QuickTime boxes (video.go). HEIC/HEIF carry the Exif
 // item anywhere in the container: if it is not in the prefix it retries with
 // escalating ranges (1 MB, 4 MB) and, if it still does not show up, the asset
 // is recorded as having no EXIF (the usual behaviour).
@@ -69,7 +70,11 @@ func (w *Worker) Run(ctx context.Context, owner string, dav *webdav.Client) erro
 			if ctx.Err() != nil {
 				return nil
 			}
-			if err := w.processOne(ctx, dav, a.ID, a.Path); err != nil {
+			process := func() error { return w.processOne(ctx, dav, a.ID, a.Path) }
+			if a.MediaType == "video" {
+				process = func() error { return w.processVideo(ctx, dav, a.ID, a.Path, a.Size) }
+			}
+			if err := process(); err != nil {
 				if errors.Is(err, webdav.ErrUnauthorized) {
 					return err
 				}
@@ -111,6 +116,26 @@ func (w *Worker) processOne(ctx context.Context, dav *webdav.Client, id int64, h
 	parseExif(x, &res)
 	fillDims(&res, data)
 	return w.store.SaveExif(ctx, id, res)
+}
+
+// processVideo reads the position recorded in an MP4/QuickTime container
+// (issue #219) with range requests. A video without one is marked as
+// processed too, so it is not read again.
+func (w *Worker) processVideo(ctx context.Context, dav *webdav.Client, id int64, href string, size int64) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("video parser: %v", r)
+		}
+	}()
+	read := func(off, n int64) ([]byte, error) { return dav.GetRange(ctx, href, off, n) }
+	lat, lon, ok, err := videoLocation(read, size)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return w.store.SaveVideoLocation(ctx, id, nil, nil)
+	}
+	return w.store.SaveVideoLocation(ctx, id, &lat, &lon)
 }
 
 // decodeExif returns the parsed EXIF and the prefix it was parsed from (for
@@ -251,7 +276,8 @@ func parseExif(x *exif.Exif, res *store.ExifResult) {
 			res.Height = n
 		}
 	}
-	if lat, lon, err := x.LatLong(); err == nil {
+	// An exact (0,0) is what DJI cameras write when they have no fix (#218).
+	if lat, lon, err := x.LatLong(); err == nil && (lat != 0 || lon != 0) {
 		res.Lat, res.Lon = &lat, &lon
 	}
 	// The dimensions of the EXIF are the stored ones. A photo with orientation
