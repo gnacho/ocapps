@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"sort"
@@ -332,6 +333,11 @@ func (s *Store) noteFromEntry(ctx context.Context, ns *noteSession, user string,
 		return nil, false, nil
 	}
 	data, found, err := ns.dav.GetSmall(ctx, e.Href)
+	if errors.Is(err, webdav.ErrTooLarge) {
+		// One oversized file must not take the whole listing down.
+		slog.Warn("notes: file too large, left out of the listing", "path", rel)
+		return nil, false, nil
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -574,6 +580,9 @@ func (s *Store) ListTrash(ctx context.Context, user string) ([]Note, error) {
 			return nil, err
 		}
 		data, found, err := ns.dav.GetSmall(ctx, ns.href(rel))
+		if errors.Is(err, webdav.ErrTooLarge) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

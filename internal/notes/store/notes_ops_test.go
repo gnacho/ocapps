@@ -5,6 +5,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -544,5 +545,44 @@ func TestUpdateNoteRenameToItsOwnResolvedTitleKeepsTheNote(t *testing.T) {
 	}
 	if c, ok := fake.Content(authFor("user-a"), noteFile("hello (2).md")); !ok || string(c) != "second" {
 		t.Fatalf("hello (2).md = %q (%v), want the second note kept", c, ok)
+	}
+}
+
+// TestEditingALargeNoteKeepsItsEnd: a note is read back whole, so saving an
+// edit does not cut it.
+func TestEditingALargeNoteKeepsItsEnd(t *testing.T) {
+	s, fake := openTestStoreWithFake(t)
+	ctx := context.Background()
+	n := newNote(t, s, "alice", "big", strings.Repeat("x", 1<<20)+"END", "")
+	got, err := s.GetNote(ctx, "alice", n.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := "edited " + got.Content
+	if _, err := s.UpdateNote(ctx, "alice", n.ID, nil, &content, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := fake.Content(authFor("alice"), noteFile("big.md")); !strings.HasSuffix(string(b), "END") {
+		t.Errorf("the note lost its end: %d bytes stored", len(b))
+	}
+}
+
+// TestListNotesLeavesOutAnOversizedFile: the rest of the notes still load.
+func TestListNotesLeavesOutAnOversizedFile(t *testing.T) {
+	s, _ := openTestStoreWithFake(t)
+	newNote(t, s, "alice", "huge", strings.Repeat("x", 9<<20), "")
+	newNote(t, s, "alice", "small", "hi", "")
+	notes, err := s.ListNotes(context.Background(), "alice", "", 0, 0)
+	if err != nil || len(notes) != 1 || notes[0].Title != "small" {
+		t.Errorf("notes = %d, err = %v, want only the small one", len(notes), err)
+	}
+}
+
+func TestCategoryWithDotsInItsName(t *testing.T) {
+	s, _ := openTestStoreWithFake(t)
+	newNote(t, s, "alice", "note", "hi", "Misc...")
+	notes, err := s.ListNotes(context.Background(), "alice", "", 0, 0)
+	if err != nil || len(notes) != 1 || notes[0].Category != "Misc..." {
+		t.Errorf("notes = %+v, err = %v", notes, err)
 	}
 }

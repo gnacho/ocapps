@@ -573,3 +573,43 @@ func TestMoveNotFound(t *testing.T) {
 		t.Fatalf("Move 404 = %v, want ErrNotFound", err)
 	}
 }
+
+// TestPropfindAcceptsDotsInsideANameOnly: only a ".." segment climbs, a folder
+// called "Trip..." is an ordinary name.
+func TestPropfindAcceptsDotsInsideANameOnly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusMultiStatus)
+		_, _ = w.Write([]byte(`<d:multistatus xmlns:d="DAV:"></d:multistatus>`))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "nacho", "token")
+	for href, ok := range map[string]bool{
+		"/dav/Trip.../":   true,
+		"/dav/a..b/":      true,
+		"/dav/../etc":     false,
+		"/dav/%2e%2e/etc": false,
+		"/dav/..":         false,
+	} {
+		if _, err := c.Propfind(context.Background(), href, 1); (err == nil) != ok {
+			t.Errorf("Propfind(%q) err = %v, want accepted = %v", href, err, ok)
+		}
+	}
+}
+
+func TestGetSmallNeverTruncates(t *testing.T) {
+	size := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(make([]byte, size))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "nacho", "token")
+
+	size = maxSmallFile
+	if data, found, err := c.GetSmall(context.Background(), "/a.md"); err != nil || !found || len(data) != size {
+		t.Errorf("at the limit: len = %d, found = %v, err = %v", len(data), found, err)
+	}
+	size = maxSmallFile + 1
+	if data, _, err := c.GetSmall(context.Background(), "/a.md"); !errors.Is(err, ErrTooLarge) || data != nil {
+		t.Errorf("over the limit: len = %d, err = %v, want ErrTooLarge", len(data), err)
+	}
+}
