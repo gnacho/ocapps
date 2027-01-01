@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -169,12 +171,12 @@ func TestBackfillFTSIdempotent(t *testing.T) {
 	if _, err := st.db.Exec(`DELETE FROM items_fts`); err != nil {
 		t.Fatal(err)
 	}
-	n1, err := st.BackfillFTS(nil)
+	n1, err := st.BackfillFTS(context.Background(), nil)
 	if err != nil || n1 != 2 {
 		t.Fatalf("first backfill: n=%d err=%v", n1, err)
 	}
 	// the second run is a no-op (no item is missing from the index)
-	n2, err := st.BackfillFTS(nil)
+	n2, err := st.BackfillFTS(context.Background(), nil)
 	if err != nil || n2 != 0 {
 		t.Fatalf("second backfill should be a no-op: n=%d err=%v", n2, err)
 	}
@@ -188,6 +190,41 @@ func TestBackfillFTSIdempotent(t *testing.T) {
 	}
 	if ft != it {
 		t.Fatalf("fts rows %d != items %d", ft, it)
+	}
+}
+
+// TestBackfillFTSStopsOnCancel (#231): a shutdown in the middle of the
+// backfill stops it after the chunk in flight and reports ctx.Err(), and what
+// it left out is picked up by the next run.
+func TestBackfillFTSStopsOnCancel(t *testing.T) {
+	st, uid := newTestStore(t)
+	items := make([]NewItem, 0, 600)
+	for i := 0; i < 600; i++ {
+		items = append(items, NewItem{
+			GUID: fmt.Sprintf("g%03d", i), GUIDHash: fmt.Sprintf("h%03d", i),
+			Title: fmt.Sprintf("nota %03d", i), URL: fmt.Sprintf("https://c.example/%03d", i),
+		})
+	}
+	if _, err := st.CreateFeed(uid, "https://c.example/f", nil, "c", "", "", items); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`DELETE FROM items_fts`); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n, err := st.BackfillFTS(ctx, func(int64) { cancel() })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled backfill: err=%v, want context.Canceled", err)
+	}
+	if n != 500 {
+		t.Fatalf("cancelled backfill indexed %d items, want the first chunk of 500", n)
+	}
+
+	n, err = st.BackfillFTS(context.Background(), nil)
+	if err != nil || n != 100 {
+		t.Fatalf("next run: n=%d err=%v, want the 100 items left", n, err)
 	}
 }
 
@@ -230,7 +267,7 @@ func TestBackfillFTSResumesAfterInterruption(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	indexed, err := st.BackfillFTS(nil)
+	indexed, err := st.BackfillFTS(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +391,7 @@ func TestMigration021RebuildsAnExistingHeavyIndex(t *testing.T) {
 	}
 
 	// The backfill refills it and search works again.
-	n, err := st.BackfillFTS(nil)
+	n, err := st.BackfillFTS(context.Background(), nil)
 	if err != nil || n != 2 {
 		t.Fatalf("refill after 021: n=%d err=%v", n, err)
 	}

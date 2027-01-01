@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -78,12 +79,19 @@ func indexItemFTS(tx *sql.Tx, id int64, title, body, url string) error {
 // connection (MaxOpenConns=1) is released between chunks. onProgress, if
 // non-nil, is called after each chunk with the cumulative number of indexed
 // items (for progress logging). It returns the number of indexed items.
-func (s *Store) BackfillFTS(onProgress func(indexed int64)) (int64, error) {
+//
+// A cancelled ctx stops it between chunks, or rolls back the chunk in flight,
+// and returns ctx.Err() (#231). Every chunk is committed whole or not at all,
+// so the next start picks up exactly the items that are still missing.
+func (s *Store) BackfillFTS(ctx context.Context, onProgress func(indexed int64)) (int64, error) {
 	const chunk = 500
 	var indexed int64
 	var prevFirstID int64
 	for {
-		rows, err := s.db.Query(
+		if err := ctx.Err(); err != nil {
+			return indexed, err
+		}
+		rows, err := s.db.QueryContext(ctx,
 			`SELECT i.id, i.title, i.body, i.url
 			   FROM items i LEFT JOIN items_fts f ON f.rowid = i.id
 			  WHERE f.rowid IS NULL
@@ -120,9 +128,9 @@ func (s *Store) BackfillFTS(onProgress func(indexed int64)) (int64, error) {
 			return indexed, fmt.Errorf("news: FTS backfill stalled at item %d", recs[0].id)
 		}
 		prevFirstID = recs[0].id
-		tx, err := s.db.Begin()
+		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
-			return 0, err
+			return indexed, err
 		}
 		for _, r := range recs {
 			if err := indexItemFTS(tx, r.id, r.title, r.body, r.url); err != nil {
