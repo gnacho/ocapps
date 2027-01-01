@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -855,6 +856,44 @@ func TestRouterGetNotesChunking(t *testing.T) {
 	}
 	if cursor := w.Header().Get("X-Notes-Chunk-Cursor"); cursor == "" {
 		t.Fatal("a truncated chunk must carry X-Notes-Chunk-Cursor")
+	}
+}
+
+func TestRouterGetNotesChunksReachEveryNote(t *testing.T) {
+	_, h := newRouterServer(t)
+	for i := range 5 {
+		createNote(t, h, fmt.Sprintf("note %d", i), "c")
+	}
+
+	full := map[any]bool{}
+	query := "notes?chunkSize=2"
+	for request := 1; ; request++ {
+		w := do(t, h, http.MethodGet, Base+query, nil)
+		var chunk []map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &chunk); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		ids := map[any]bool{}
+		for _, n := range chunk {
+			ids[n["id"]] = true
+			if n["content"] != nil {
+				if full[n["id"]] {
+					t.Fatalf("note %v was sent twice", n["id"])
+				}
+				full[n["id"]] = true
+			}
+		}
+		cursor := w.Header().Get("X-Notes-Chunk-Cursor")
+		if cursor == "" {
+			if request != 3 || len(full) != 5 || len(ids) != 5 {
+				t.Fatalf("request %d: %d full notes and %d ids, want 5 and 5", request, len(full), len(ids))
+			}
+			return
+		}
+		if want := strconv.Itoa(5 - len(full)); len(chunk) != 2 || w.Header().Get("X-Notes-Chunk-Pending") != want {
+			t.Fatalf("chunk of %d notes, pending %q, want 2 and %s", len(chunk), w.Header().Get("X-Notes-Chunk-Pending"), want)
+		}
+		query = "notes?chunkSize=2&chunkCursor=" + cursor
 	}
 }
 

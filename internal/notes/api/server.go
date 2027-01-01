@@ -17,6 +17,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -559,19 +560,13 @@ func (s *Server) handleGetNotes(w http.ResponseWriter, r *http.Request) {
 		chunkSize, _ = strconv.Atoi(chunkSizeStr)
 	}
 
-	limit := 0
-	if chunkSize > 0 {
-		limit = chunkSize + 1
-	}
-
 	user := currentUser(r)
-	notes, err := s.store.ListNotes(r.Context(), user, category, limit, pruneBefore)
+	notes, err := s.store.ListNotes(r.Context(), user, category, 0, pruneBefore)
 	if err != nil {
 		http.Error(w, `{"error":"database error"}`, http.StatusInternalServerError)
 		return
 	}
 
-	now := time.Now().Unix()
 	if len(notes) > 0 {
 		w.Header().Set("ETag", fmt.Sprintf("%x", sha256.Sum256([]byte(notes[0].Etag))))
 		var newest int64
@@ -586,6 +581,11 @@ func (s *Server) handleGetNotes(w http.ResponseWriter, r *http.Request) {
 	if len(notes) == 0 {
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode([]interface{}{})
+		return
+	}
+
+	if chunkSize > 0 {
+		writeNotesChunk(w, notes, exclude, pruneBefore, chunkSize, r.URL.Query().Get("chunkCursor"))
 		return
 	}
 
@@ -614,13 +614,46 @@ func (s *Server) handleGetNotes(w http.ResponseWriter, r *http.Request) {
 		result = append(result, noteMap(n, exclude))
 	}
 
-	if chunkSize > 0 && len(result) > chunkSize {
-		w.Header().Set("X-Notes-Chunk-Cursor", fmt.Sprintf("%d", now))
-		result = result[:chunkSize]
-	}
-
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(result)
+}
+
+// writeNotesChunk answers a request with chunkSize: that many full notes, from
+// the oldest change to the newest, and a cursor for the next request. The last
+// chunk has no cursor and also carries the id of every other note, which is what
+// a client needs to find out which ones were deleted.
+func writeNotesChunk(w http.ResponseWriter, notes []store.Note, exclude map[string]struct{}, pruneBefore int64, size int, cursor string) {
+	sort.Slice(notes, func(i, j int) bool {
+		if notes[i].Modified != notes[j].Modified {
+			return notes[i].Modified < notes[j].Modified
+		}
+		return notes[i].ID < notes[j].ID
+	})
+	var afterModified, afterID int64
+	_, _ = fmt.Sscanf(cursor, "%d-%d", &afterModified, &afterID)
+
+	full, others, pending := []any{}, []any{}, 0
+	var last store.Note
+	for _, n := range notes {
+		sent := n.Modified < afterModified || (n.Modified == afterModified && n.ID <= afterID)
+		switch {
+		case sent || n.Modified < pruneBefore:
+			others = append(others, &prunedNote{ID: n.ID})
+		case len(full) < size:
+			full = append(full, noteMap(n, exclude))
+			last = n
+		default:
+			pending++
+		}
+	}
+	if pending > 0 {
+		w.Header().Set("X-Notes-Chunk-Cursor", fmt.Sprintf("%d-%d", last.Modified, last.ID))
+		w.Header().Set("X-Notes-Chunk-Pending", strconv.Itoa(pending))
+	} else {
+		full = append(full, others...)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(full)
 }
 
 func (s *Server) handleCreateNote(w http.ResponseWriter, r *http.Request) {
