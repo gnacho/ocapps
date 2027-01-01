@@ -49,7 +49,10 @@ type Proxy struct {
 	secret []byte
 	dir    string // on disk cache
 	client *http.Client
-	log    *slog.Logger
+	// media streams audio, video and large images. Its transport limits the wait
+	// for the headers; the body lasts as long as the client keeps reading.
+	media *http.Client
+	log   *slog.Logger
 
 	writes  atomic.Int64 // cache writes since start, drives maybePrune
 	pruning atomic.Bool  // a prune pass is running
@@ -72,6 +75,7 @@ func New(dataDir string, log *slog.Logger) (*Proxy, error) {
 		secret: secret,
 		dir:    dir,
 		client: netguard.Client(fetchTimeout),
+		media:  netguard.Client(0),
 		log:    log,
 	}, nil
 }
@@ -83,6 +87,7 @@ func NewAllowLocal(dataDir string, log *slog.Logger) (*Proxy, error) {
 		return nil, err
 	}
 	p.client = netguard.ClientAllowLocal(fetchTimeout)
+	p.media = netguard.ClientAllowLocal(0)
 	return p, nil
 }
 
@@ -207,7 +212,8 @@ func setSafeHeaders(h http.Header, ct string) {
 func (p *Proxy) serveImage(w http.ResponseWriter, r *http.Request, u string) {
 	base := filepath.Join(p.dir, cachePath(u))
 	if cachedCT, err := os.ReadFile(base + ".ct"); err == nil {
-		if img, err := os.ReadFile(base); err == nil && strings.HasPrefix(string(cachedCT), "image/") {
+		// A file of exactly maxImageBytes was cut short by an older version.
+		if img, err := os.ReadFile(base); err == nil && len(img) < maxImageBytes && strings.HasPrefix(string(cachedCT), "image/") {
 			p.respond(w, string(cachedCT), img)
 			return
 		}
@@ -240,6 +246,10 @@ func (p *Proxy) serveImage(w http.ResponseWriter, r *http.Request, u string) {
 		http.Error(w, "not available", http.StatusBadGateway)
 		return
 	}
+	if len(img) >= maxImageBytes {
+		p.serveMedia(w, r, u, ct) // too large for the cache
+		return
+	}
 	_ = os.WriteFile(base, img, 0o600)
 	_ = os.WriteFile(base+".ct", []byte(ct), 0o600)
 	p.maybePrune()
@@ -258,7 +268,7 @@ func (p *Proxy) serveMedia(w http.ResponseWriter, r *http.Request, u, ct string)
 	if rng := r.Header.Get("Range"); rng != "" {
 		req.Header.Set("Range", rng)
 	}
-	resp, err := p.client.Do(req)
+	resp, err := p.media.Do(req)
 	if err != nil {
 		p.log.Debug("imgproxy media failed", "url", u, "err", err)
 		http.Error(w, "not available", http.StatusBadGateway)
