@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"time"
 )
@@ -34,6 +35,13 @@ var ErrUnauthorized = errors.New("webdav: credential rejected (401/403)")
 // something to retry - and until this existed the only way to know which one
 // had happened was reading the text of the error in the journal (issue #37).
 var ErrNotFound = errors.New("resource not found")
+
+// ErrTooLarge means the file is bigger than what GetSmall reads in memory.
+var ErrTooLarge = errors.New("file too large")
+
+// maxSmallFile is the most GetSmall reads. It is above the 4 MB the notes API
+// accepts, so a note that could be saved can always be read back.
+const maxSmallFile = 8 << 20
 
 // sharedHTTP is the *http.Client of every Client: in multi-tenant mode one
 // Client is created per user session and sharing the transport avoids leaking
@@ -284,6 +292,15 @@ type multistatus struct {
 	} `xml:"response"`
 }
 
+// hasParentSegment reports whether a path segment is "..", also when it is
+// percent-encoded. Names that merely contain two dots ("Trip...") are valid.
+func hasParentSegment(href string) bool {
+	if dec, err := url.PathUnescape(href); err == nil {
+		href = dec
+	}
+	return slices.Contains(strings.Split(href, "/"), "..")
+}
+
 // Propfind runs PROPFIND on href with the requested depth (0 = the resource
 // only, 1 = one level). href is an absolute server path ("/dav/spaces/...") or
 // a full URL, the entry of the resource itself is excluded in depth 1
@@ -292,7 +309,7 @@ func (c *Client) Propfind(ctx context.Context, href string, depth int) ([]Entry,
 	if depth < 0 || depth > 1 {
 		return nil, fmt.Errorf("unsupported depth: %d (only 0 or 1)", depth)
 	}
-	if strings.Contains(href, "..") {
+	if hasParentSegment(href) {
 		return nil, fmt.Errorf("path traversal rejected: %q", href)
 	}
 	u := c.FileURL(href)
@@ -451,7 +468,9 @@ func (c *Client) Put(ctx context.Context, href, contentType string, body []byte)
 }
 
 // GetSmall reads a small file completely. A 404 returns found=false without an
-// error: it is the normal response when the sidecar does not exist yet.
+// error: it is the normal response when the sidecar does not exist yet. A file
+// over the limit is ErrTooLarge and never a truncated read: the caller may write
+// back what it got.
 func (c *Client) GetSmall(ctx context.Context, href string) (data []byte, found bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.FileURL(href), nil)
 	if err != nil {
@@ -469,9 +488,12 @@ func (c *Client) GetSmall(ctx context.Context, href string) (data []byte, found 
 	if resp.StatusCode >= 300 {
 		return nil, false, statusErr("get", href, resp.Status, resp.StatusCode)
 	}
-	data, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, err = io.ReadAll(io.LimitReader(resp.Body, maxSmallFile+1))
 	if err != nil {
 		return nil, false, err
+	}
+	if len(data) > maxSmallFile {
+		return nil, false, fmt.Errorf("%w: %s", ErrTooLarge, href)
 	}
 	return data, true, nil
 }
