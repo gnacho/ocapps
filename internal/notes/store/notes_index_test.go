@@ -266,3 +266,15 @@ func TestIndexMigrationKeepsIds(t *testing.T) {
 		t.Errorf("new id = %d, want 10", id)
 	}
 }
+
+func TestTitleWithASlash(t *testing.T) {
+	s, _ := openTestStoreWithFake(t)
+	ctx := context.Background()
+	n, err := s.CreateNote(ctx, "alice", "1/2 cup", "body", "")
+	if err != nil || n.Title != "1-2 cup" || n.Category != "" {
+		t.Fatalf("create = %+v, %v", n, err)
+	}
+	if n, err = s.UpdateNote(ctx, "alice", n.ID, ptr("3/4 cup"), nil, nil, nil); err != nil || n.Title != "3-4 cup" || n.Category != "" {
+		t.Errorf("rename = %+v, %v", n, err)
+	}
+}

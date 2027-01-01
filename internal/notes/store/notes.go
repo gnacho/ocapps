@@ -201,6 +201,7 @@ func (s *Store) noteExists(ctx context.Context, ns *noteSession, rel string) (bo
 // own file is not a collision, so renaming a note to the title it currently
 // resolves to keeps that path instead of jumping to the next free suffix.
 func (s *Store) uniqueNoteRel(ctx context.Context, ns *noteSession, category, title, suffix, self string) (rel, resolved string, err error) {
+	title = strings.ReplaceAll(title, "/", "-") // it is a file name, not a path
 	base := title
 	next := 2
 	if m := trailingCounter.FindStringSubmatch(title); m != nil {

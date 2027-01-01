@@ -35,10 +35,6 @@ var ErrUnauthorized = errors.New("webdav: credential rejected (401/403)")
 // had happened was reading the text of the error in the journal (issue #37).
 var ErrNotFound = errors.New("resource not found")
 
-// ErrPrecondition is a 412: the file changed since the ETag the caller sent, or
-// something already exists where nothing should be overwritten.
-var ErrPrecondition = errors.New("precondition failed")
-
 // sharedHTTP is the *http.Client of every Client: in multi-tenant mode one
 // Client is created per user session and sharing the transport avoids leaking
 // connection pools (H8).
@@ -431,6 +427,10 @@ func (c *Client) Download(ctx context.Context, href string) (io.ReadCloser, stri
 	ct := resp.Header.Get("Content-Type")
 	return resp.Body, ct, nil
 }
+
+// ErrPrecondition is a 412: the file changed since the ETag the caller sent, or
+// something already exists where nothing should be overwritten.
+var ErrPrecondition = errors.New("precondition failed")
 
 // Put writes a small file to WebDAV (XMP sidecars). It replaces the content if
 // it already exists.

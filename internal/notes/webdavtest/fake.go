@@ -234,6 +234,12 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, t *memTree, key str
 		http.Error(w, "read body", http.StatusBadRequest)
 		return
 	}
+	if i := strings.LastIndexByte(key, '/'); i >= 0 {
+		if dir, ok := t.entries[key[:i]]; !ok || !dir.isDir {
+			w.WriteHeader(http.StatusConflict) // RFC 4918 9.7.1
+			return
+		}
+	}
 	old, existed := t.entries[key]
 	if match := r.Header.Get("If-Match"); (match != "" && (!existed || match != `"`+old.etag+`"`)) ||
 		(r.Header.Get("If-None-Match") == "*" && existed) {
