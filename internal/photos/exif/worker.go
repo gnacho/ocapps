@@ -145,21 +145,54 @@ func (w *Worker) decodeExif(ctx context.Context, dav *webdav.Client, href string
 	if !isHEIC(data) {
 		// JPEG: the APP1 with the EXIF does not go beyond 64 KB, the 256 KB
 		// prefix is more than enough, goexif also parses raw TIFF
-		x, err := exif.Decode(bytes.NewReader(data))
+		x, err := decodePartial(data)
 		return x, data, err
 	}
-	tiff, prefix, err := w.heicExifPayload(ctx, dav, href)
+	tiff, prefix, err := w.heicExifPayload(ctx, dav, href, data)
 	if err != nil {
 		return nil, data, err
 	}
 	data = prefix
 	// goexif parses the raw TIFF stream with no problem, so the field
 	// extraction is identical to the JPEG one
-	x, err := exif.Decode(bytes.NewReader(tiff))
+	x, err := decodePartial(tiff)
 	if err != nil {
 		return nil, data, err
 	}
 	return x, data, nil
+}
+
+// decodePartial is exif.Decode keeping what was read when only a sub-IFD failed.
+// Huawei phones write an Exif sub-IFD with a zero-length tag: goexif returns
+// the IFD0 and GPS data together with a non-critical error, and dropping them
+// left thousands of photos without camera or location.
+func decodePartial(b []byte) (*exif.Exif, error) {
+	x, err := exif.Decode(bytes.NewReader(b))
+	if err != nil && x != nil && !exif.IsCriticalError(err) {
+		return x, nil
+	}
+	return x, err
+}
+
+// maxExifItem bounds the Exif item read through the item table.
+const maxExifItem = 1 << 20
+
+// heicExifFromItemTable reads the Exif item through the meta box at the start of
+// the file: the prefix already downloaded and, when the item lies past it, one
+// more range for the item alone. ok is false when the layout is not handled, and the caller
+// falls back to heic.RawExif on growing prefixes.
+func (w *Worker) heicExifFromItemTable(ctx context.Context, dav *webdav.Client, href string, prefix []byte) ([]byte, bool) {
+	off, n, ok, err := heifExifExtent(prefix)
+	if err != nil || !ok || n > maxExifItem {
+		return nil, false
+	}
+	var item []byte
+	if off+n <= int64(len(prefix)) {
+		item = prefix[off : off+n]
+	} else if item, err = dav.GetRange(ctx, href, off, n); err != nil || int64(len(item)) != n {
+		return nil, false
+	}
+	return exifItemTIFF(item)
 }
 
 // heicExifPayload extracts the TIFF payload of the Exif item of the HEIC
@@ -168,7 +201,10 @@ func (w *Worker) decodeExif(ctx context.Context, dav *webdav.Client, href string
 // ErrNoExif the file carries no EXIF and it is returned as is, with any other
 // error (usually a truncated prefix) it retries with the escalating ranges of
 // heicRanges and, if the last one also fails, the error is propagated.
-func (w *Worker) heicExifPayload(ctx context.Context, dav *webdav.Client, href string) ([]byte, []byte, error) {
+func (w *Worker) heicExifPayload(ctx context.Context, dav *webdav.Client, href string, prefix []byte) ([]byte, []byte, error) {
+	if tiff, ok := w.heicExifFromItemTable(ctx, dav, href, prefix); ok {
+		return tiff, prefix, nil
+	}
 	var last error
 	for _, n := range heicRanges {
 		data, err := dav.GetRange(ctx, href, 0, n)
