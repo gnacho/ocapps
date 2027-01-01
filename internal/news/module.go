@@ -46,6 +46,17 @@ const dbFileName = "ocnews.db"
 
 var _ commonmodule.Module = (*Module)(nil)
 
+// backfillFTS runs the FTS backfill. It is a variable so the tests can swap it
+// for a slow fake.
+var backfillFTS = func(ctx context.Context, st *store.Store, onProgress func(int64)) (int64, error) {
+	return st.BackfillFTS(ctx, onProgress)
+}
+
+// drainTimeout bounds how long Run waits for the FTS backfill to notice the
+// cancellation. It stays below the 10 s budget of the process shutdown
+// (cmd/ocapps), which also has to cover HTTP and the other modules.
+const drainTimeout = 8 * time.Second
+
 // Module is the news module: News API v1.3 + own API + refresh/
 // retention/WebSub scheduler.
 type Module struct {
@@ -56,6 +67,10 @@ type Module struct {
 	log     *slog.Logger
 
 	runErr atomic.Value // error: Run sets it if it ends abnormally
+
+	// backfillRunning counts the FTS backfill goroutine while it is alive, so
+	// that Close does not pull the store from under it (#231).
+	backfillRunning atomic.Int32
 }
 
 // New builds the module from the unified config. It is equivalent to the
@@ -161,29 +176,6 @@ func New(cfg *config.Config, log *slog.Logger, gv *commonauth.GraphValidator) (*
 		"interval", cfg.News.FeedInterval, "max_gap", cfg.News.MaxGap,
 		"retention", cfg.News.Retention().String())
 
-	// FTS backfill (#95): index the items that predate the FTS table. It runs
-	// in the background so it does not block the module startup, and it is a
-	// no-op when the index is already filled (idempotent). The store uses a
-	// single connection (MaxOpenConns=1), so BackfillFTS commits in small
-	// chunks that release the connection between them.
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				log.Error("FTS backfill: panic recovered", "panic", r)
-			}
-		}()
-		n, err := st.BackfillFTS(func(indexed int64) {
-			log.Info("FTS backfill", "indexed", indexed)
-		})
-		if err != nil {
-			log.Error("FTS backfill failed", "err", err)
-			return
-		}
-		if n > 0 {
-			log.Info("FTS backfill done", "items", n)
-		}
-	}()
-
 	return m, nil
 }
 
@@ -206,17 +198,73 @@ func (m *Module) Register(mux *http.ServeMux) {
 // nil on a normal shutdown. A panic recovered in the scheduler main loop
 // (I3) comes back as an error: it stays in runErr (Healthy) and the wiring
 // marks the module failed without taking down the process (D3).
+//
+// Run also starts the FTS backfill under ctx and, once the scheduler has
+// drained, waits for it (bounded by drainTimeout) before returning: the
+// wiring closes the store right after Run returns (#231).
 func (m *Module) Run(ctx context.Context) error {
+	done := m.startBackfill(ctx)
 	err := m.sched.Run(ctx)
 	if err != nil && ctx.Err() == nil {
+		// Abnormal end with ctx alive: the backfill was not cancelled, so there
+		// is nothing to wait for now. Close still refuses to run under it.
 		m.runErr.Store(err)
+		return err
+	}
+	select {
+	case <-done:
+	case <-time.After(drainTimeout):
+		m.log.Warn("FTS backfill did not stop in time", "timeout", drainTimeout)
 	}
 	return err
 }
 
+// startBackfill runs the FTS backfill (#95) in the background: it indexes the
+// items that predate the FTS table, and it is a no-op when the index is
+// already filled. The store uses a single connection (MaxOpenConns=1), so
+// BackfillFTS commits in small chunks that release the connection between
+// them. A cancellation is the shutdown, not a failure: it is logged at DEBUG
+// and the items still missing are indexed on the next start. The returned
+// channel is closed when the goroutine exits.
+func (m *Module) startBackfill(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	m.backfillRunning.Add(1)
+	go func() {
+		defer close(done)
+		defer m.backfillRunning.Add(-1)
+		defer func() {
+			if r := recover(); r != nil {
+				m.log.Error("FTS backfill: panic recovered", "panic", r)
+			}
+		}()
+		n, err := backfillFTS(ctx, m.store, func(indexed int64) {
+			m.log.Info("FTS backfill", "indexed", indexed)
+		})
+		switch {
+		case err != nil && ctx.Err() != nil:
+			m.log.Debug("FTS backfill interrupted by shutdown, it resumes on the next start", "indexed", n)
+		case err != nil:
+			m.log.Error("FTS backfill failed", "err", err)
+		case n > 0:
+			m.log.Info("FTS backfill done", "items", n)
+		}
+	}()
+	return done
+}
+
 // Close closes the module SQLite (orderly shutdown, the wiring calls it
 // by io.Closer type assertion after draining the Run, SPEC §4.5/H5).
+//
+// If the FTS backfill is still running (it did not notice the cancellation
+// within drainTimeout) the store is left open with a WARN: the process is
+// about to exit, SQLite is crash safe and the chunk in flight is either
+// committed whole or rolled back, while closing it would turn the write into
+// an error.
 func (m *Module) Close() error {
+	if m.backfillRunning.Load() > 0 {
+		m.log.Warn("FTS backfill still running, the store is left open")
+		return nil
+	}
 	if m.store != nil {
 		return m.store.Close()
 	}
