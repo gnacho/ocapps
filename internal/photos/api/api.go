@@ -15,6 +15,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -913,6 +914,10 @@ func (s *Server) removeTag(w http.ResponseWriter, r *http.Request) {
 // path change or loss of the database). The index is still the source of truth:
 // the sidecar is derived state and its write is best effort, so a failure is
 // only logged and never brings down the main operation.
+//
+// Other programs keep their own data in a file with that name (darktable, the
+// whole editing history). In those only the rating is changed, and nothing at
+// all if the file is not understood.
 func (s *Server) writeXMP(ctx context.Context, owner string, id int64) {
 	a, err := s.st.AssetByID(ctx, owner, id)
 	if err != nil {
@@ -933,9 +938,45 @@ func (s *Server) writeXMP(ctx context.Context, owner string, id int64) {
 	// Own context: the HTTP response may finish before the write.
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if err := dav.Put(cctx, href, "application/rdf+xml", xmp.Build(xmp.Meta{Tags: tags, Favorite: a.IsFavorite})); err != nil {
-		s.log.Warn("xmp: could not write the sidecar", "owner", owner, "path", href, "err", err)
+	for range 3 {
+		data, etag, found, err := dav.GetVersion(cctx, href)
+		if err != nil {
+			s.log.Warn("xmp: could not read the sidecar", "owner", owner, "path", href, "err", err)
+			return
+		}
+		foreign := found && !xmp.Own(data)
+		body := xmp.Build(xmp.Meta{Tags: tags, Favorite: a.IsFavorite})
+		if foreign {
+			edited, ok := xmp.SetFavorite(data, a.IsFavorite)
+			if !ok || etag == "" {
+				s.log.Warn("xmp: sidecar of another program left as it is", "owner", owner, "path", href)
+				return
+			}
+			if bytes.Equal(edited, data) {
+				return
+			}
+			body = edited
+		}
+		newETag, ok, err := dav.PutVersion(cctx, href, "application/rdf+xml", body, etag)
+		if err != nil {
+			s.log.Warn("xmp: could not write the sidecar", "owner", owner, "path", href, "err", err)
+			return
+		}
+		if !ok {
+			continue // it changed since it was read
+		}
+		if foreign && newETag != "" {
+			// Our own edit is not news for the next scan, which would replace
+			// the tags of the photo with those of the file.
+			if prev, err := s.st.SidecarETag(cctx, owner, id); err == nil && prev == etag {
+				if err := s.st.SetSidecarETag(cctx, owner, id, newETag); err != nil {
+					s.log.Warn("xmp: could not store the sidecar etag", "owner", owner, "id", id, "err", err)
+				}
+			}
+		}
+		return
 	}
+	s.log.Warn("xmp: the sidecar keeps changing, not written", "owner", owner, "path", href)
 }
 
 // --- Folders ---

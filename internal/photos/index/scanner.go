@@ -234,7 +234,8 @@ func (s *Scanner) ScanTree(ctx context.Context, owner string, space Space, roots
 		return nil
 	}
 
-	seen := map[string]bool{}
+	seen := map[string]bool{} // paths, as the index stores them
+	var unread []string       // folders that could not be listed
 
 	for len(queue) > 0 {
 		select {
@@ -265,6 +266,7 @@ func (s *Scanner) ScanTree(ctx context.Context, owner string, space Space, roots
 				return fmt.Errorf("scan of %q aborted (no soft-delete): %w", owner, ctx.Err())
 			}
 			failures++
+			unread = append(unread, scanPrefix(webdavURL, relToSpace(cur, basePath)))
 			s.log.Warn("propfind failed, skipped", "owner", owner, "path", cur, "err", err)
 			continue
 		}
@@ -297,7 +299,6 @@ func (s *Scanner) ScanTree(ctx context.Context, owner string, space Space, roots
 				continue
 			}
 			scanned++
-			seen[e.ETag] = true
 			if scanned%1000 == 0 {
 				s.log.Info("scan progress", "owner", owner, "space", space.Name,
 					"assets", scanned, "folders", attempts,
@@ -313,6 +314,7 @@ func (s *Scanner) ScanTree(ctx context.Context, owner string, space Space, roots
 				mtime = time.Now()
 			}
 			p, _ := url.PathUnescape(e.Href)
+			seen[p] = true
 			upStart := time.Now()
 			id, ch, err := s.store.UpsertInSpace(ctx, owner, p, e.ETag, path.Base(p), mt, mtime, e.Size,
 				store.Space{ID: space.ID, Name: space.Name, Type: space.Type})
@@ -339,7 +341,7 @@ func (s *Scanner) ScanTree(ctx context.Context, owner string, space Space, roots
 	for _, root := range normalisedRoots {
 		prefixes = append(prefixes, scanPrefix(webdavURL, root))
 	}
-	removed, err := s.store.SoftDeleteExceptPrefixes(ctx, owner, prefixes, seen)
+	removed, err := s.store.SoftDeleteExceptPrefixes(ctx, owner, prefixes, seen, unread...)
 	if err != nil {
 		return err
 	}
