@@ -1102,11 +1102,16 @@ func (s *Store) RemoveFromAlbum(ctx context.Context, owner string, albumID, asse
 // --- Places ---
 
 type Place struct {
-	Lat     float64 `json:"lat"`
-	Lon     float64 `json:"lon"`
-	Count   int     `json:"count"`
-	CoverID int64   `json:"coverId"`
-	Name    string  `json:"name,omitempty"`
+	// Lat and Lon are the rounded coordinates that key the place (the gallery
+	// call takes them back); CenterLat and CenterLon are the mean position of
+	// its photos, which is where a map should draw it (#218).
+	Lat       float64 `json:"lat"`
+	Lon       float64 `json:"lon"`
+	CenterLat float64 `json:"centerLat"`
+	CenterLon float64 `json:"centerLon"`
+	Count     int     `json:"count"`
+	CoverID   int64   `json:"coverId"`
+	Name      string  `json:"name,omitempty"`
 }
 
 // PlaceClusters groups the photos with GPS of the owner by coordinates rounded to
@@ -1119,13 +1124,13 @@ func (s *Store) PlaceClusters(ctx context.Context, owner string, decimals int) (
 	rows, err := s.db.QueryContext(ctx, `
 		WITH g AS (
 			SELECT id, round(lat, ?) AS rlat, round(lon, ?) AS rlon,
-			       count(*) OVER w AS cnt,
+			       count(*) OVER w AS cnt, avg(lat) OVER w AS clat, avg(lon) OVER w AS clon,
 			       row_number() OVER (w ORDER BY taken_at DESC, id DESC) AS rn
 			FROM assets
 			WHERE owner = ? AND deleted_at IS NULL AND lat IS NOT NULL
 			WINDOW w AS (PARTITION BY round(lat, ?), round(lon, ?))
 		)
-		SELECT g.rlat, g.rlon, g.cnt, g.id, coalesce(gc.name, '')
+		SELECT g.rlat, g.rlon, g.clat, g.clon, g.cnt, g.id, coalesce(gc.name, '')
 		FROM g LEFT JOIN geocode gc ON gc.lat_key = g.rlat AND gc.lon_key = g.rlon
 		WHERE g.rn = 1
 		ORDER BY g.cnt DESC, g.rlat, g.rlon`, decimals, decimals, owner, decimals, decimals)
@@ -1136,7 +1141,7 @@ func (s *Store) PlaceClusters(ctx context.Context, owner string, decimals int) (
 	out := []Place{}
 	for rows.Next() {
 		var p Place
-		if err := rows.Scan(&p.Lat, &p.Lon, &p.Count, &p.CoverID, &p.Name); err != nil {
+		if err := rows.Scan(&p.Lat, &p.Lon, &p.CenterLat, &p.CenterLon, &p.Count, &p.CoverID, &p.Name); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
