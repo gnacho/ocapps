@@ -24,12 +24,24 @@ func Middleware(v *GraphValidator, next http.Handler) http.Handler {
 			u, ok = v.Validate(r.Context(), cred)
 		}
 		if !ok {
-			w.Header().Set("WWW-Authenticate", `Basic realm="ocapps"`)
+			w.Header().Set("WWW-Authenticate", Challenge(r, "ocapps"))
 			httpx.ErrorStatus(w, r, httpx.NewError(http.StatusUnauthorized, "unauthorized", "invalid credentials"))
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey, u)))
 	})
+}
+
+// Challenge is the WWW-Authenticate value of a 401. A browser opens its own
+// login dialog when it gets a Basic one, even for a fetch that already carries
+// a session token, so Basic is only offered to the clients that use it. Every
+// current browser sends Sec-Fetch-Mode.
+func Challenge(r *http.Request, realm string) string {
+	scheme := "Basic"
+	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || r.Header.Get("Sec-Fetch-Mode") != "" {
+		scheme = "Bearer"
+	}
+	return scheme + ` realm="` + realm + `"`
 }
 
 // FromContext retrieves the authenticated user from the context (nil if absent).

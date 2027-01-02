@@ -1185,7 +1185,7 @@ func (s *Server) handleUserInfo(w http.ResponseWriter, r *http.Request) {
 		strings.Contains(r.Header.Get("Accept"), "application/json")
 	if wantsJSON {
 		if user == nil {
-			w.Header().Set("WWW-Authenticate", `Basic realm="ocapps"`)
+			w.Header().Set("WWW-Authenticate", auth.Challenge(r, "ocapps"))
 			var fail ocsUserJSON
 			fail.Ocs.Meta.Status = "failure"
 			fail.Ocs.Meta.StatusCode = 401

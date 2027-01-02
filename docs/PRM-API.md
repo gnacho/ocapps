@@ -41,7 +41,7 @@ endpoint (`<root>/graph/v1.0/me`). Two forms are accepted:
 - `Authorization: Bearer <access-token>` (an OpenCloud OIDC session token).
 
 An absent or invalid credential answers `401` with
-`WWW-Authenticate: Basic realm="ocapps"` and the error envelope
+`WWW-Authenticate: Basic realm="ocapps"` (`Bearer` for browsers and bearer tokens) and the error envelope
 `{"error":{"code":"unauthorized",...}}`. There are no public or signed routes in
 this module: the OPTIONS preflight alone is answered before authentication.
 

@@ -272,7 +272,7 @@ func Middleware(v Validator, next http.Handler) http.Handler {
 			u, ok = v.Validate(r.Context(), cred)
 		}
 		if !ok {
-			w.Header().Set("WWW-Authenticate", `Basic realm="ocnews"`)
+			w.Header().Set("WWW-Authenticate", commonauth.Challenge(r, "ocnews"))
 			lang := i18n.Negotiate("auto", r.Header.Get("Accept-Language"))
 			writeError(w, http.StatusUnauthorized, "unauthorized", i18n.T(lang, "unauthorized"))
 			return
