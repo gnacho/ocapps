@@ -5,11 +5,16 @@
 # Usage:
 #   ocapps-update check                      show installed and latest version
 #   ocapps-update update [--dry-run] [--force]
+#   ocapps-update test-mail                  send a test email
 #
 # update waits until the latest release is OCAPPS_UPDATE_MIN_AGE_DAYS old
 # (default 3). If a newer release comes out meanwhile, the wait starts again.
 # --force skips that wait, and also replaces a development build or retries a
 # version that was rolled back before.
+#
+# The result is sent to OCAPPS_UPDATE_MAIL_TO with the SMTP settings of
+# OpenCloud. Without an address, or if it cannot be sent, the web extensions
+# show it to the administrators.
 #
 # Exit codes: 0 ok or nothing to do, 1 error before touching the service,
 # 3 update failed and rolled back, 4 the rollback failed too.
@@ -28,7 +33,13 @@ START_TIMEOUT=${OCAPPS_UPDATE_START_TIMEOUT:-180}
 # Seconds it has to stay up after answering.
 SETTLE=${OCAPPS_UPDATE_SETTLE:-15}
 
+MAIL_TO=${OCAPPS_UPDATE_MAIL_TO:-}
+# File with the NOTIFICATIONS_SMTP_* settings.
+SMTP_FILE=${OCAPPS_UPDATE_SMTP_FILE:-/etc/opencloud/opencloud.env}
+
 WORK=''
+FROM_VERSION=''
+TO_VERSION=''
 BACKUP='' # set while an update is unfinished
 OLD_HEALTH=''
 
@@ -156,6 +167,90 @@ replace_binary() { # by rename: a running binary cannot be written in place
     cp -p "$1" "$BIN.new" && chmod 755 "$BIN.new" && mv -f "$BIN.new" "$BIN"
 }
 
+send_mail() { # send_mail <subject> <body>
+    timeout 60 python3 - "$SMTP_FILE" "$MAIL_TO" "$1" "$2" <<'PY'
+import email.message, email.utils, smtplib, ssl, sys
+
+path, to, subject, body = sys.argv[1:]
+conf = {}
+with open(path) as f:
+    for line in f:
+        key, sep, value = line.strip().partition("=")
+        if sep and key.startswith("NOTIFICATIONS_SMTP_"):
+            if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            conf[key[len("NOTIFICATIONS_SMTP_"):]] = value
+
+host = conf.get("HOST")
+if not host:
+    sys.exit("no SMTP server in " + path)
+sender = conf.get("SENDER", "")
+address = email.utils.parseaddr(sender)[1]
+encryption = conf.get("ENCRYPTION", "none").lower()
+port = int(conf.get("PORT") or {"ssltls": 465, "starttls": 587}.get(encryption, 25))
+context = ssl.create_default_context()
+if conf.get("INSECURE", "").lower() in ("true", "1"):
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+
+msg = email.message.EmailMessage()
+msg["From"], msg["To"], msg["Subject"] = sender, to, subject
+msg["Date"] = email.utils.formatdate()
+msg["Message-ID"] = email.utils.make_msgid(domain=address.rpartition("@")[2] or None)
+msg.set_content(body)
+
+if encryption == "ssltls":
+    server = smtplib.SMTP_SSL(host, port, timeout=20, context=context)
+else:
+    server = smtplib.SMTP(host, port, timeout=20)
+with server:
+    if encryption == "starttls":
+        server.starttls(context=context)
+    if conf.get("PASSWORD") and conf.get("AUTHENTICATION", "").lower() != "none":
+        server.login(conf.get("USERNAME") or address, conf["PASSWORD"])
+    server.send_message(msg)
+PY
+}
+
+# notify <updated|rolled_back|failed>: by email, or else for the extensions.
+# It never changes the result of the update.
+notify() {
+    local result=$1 data file tmp subject body
+    data=$(env_value OCAPPS_DATA_DIR /var/lib/ocapps)
+    file="$data/update-notice.json"
+    case "$result" in
+        updated)
+            subject="ocapps updated to $TO_VERSION"
+            body="ocapps was updated from $FROM_VERSION to $TO_VERSION." ;;
+        rolled_back)
+            subject="ocapps could not be updated to $TO_VERSION"
+            body="The update from $FROM_VERSION to $TO_VERSION failed. ocapps $FROM_VERSION is running again with its data. $TO_VERSION will not be tried again." ;;
+        *)
+            subject="ocapps is not running: the update to $TO_VERSION failed"
+            body="The update from $FROM_VERSION to $TO_VERSION failed, and so did going back. The backup is in $BACKUP." ;;
+    esac
+    body="$body
+
+Server: $(uname -n)
+Details: journalctl -u ocapps-update
+Changes: https://github.com/$REPO/releases/tag/v$TO_VERSION"
+    if [ -n "$MAIL_TO" ]; then
+        if send_mail "$subject" "$body"; then
+            rm -f "$file"
+            say "result sent to $MAIL_TO"
+            return 0
+        fi
+        warn "the email could not be sent, the web extensions will show the result"
+    fi
+    # By rename: the directory belongs to the service user.
+    tmp=$(mktemp "$data/.update-notice.XXXXXX") || return 0
+    printf '{"id":"%s","result":"%s","from":"%s","to":"%s","at":"%s"}\n' \
+        "$(date +%s)" "$result" "$FROM_VERSION" "$TO_VERSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$tmp"
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$file" || rm -f "$tmp"
+    return 0
+}
+
 restore() {
     local data f
     data=$(env_value OCAPPS_DATA_DIR /var/lib/ocapps)
@@ -188,9 +283,11 @@ finish() { # EXIT trap: an unfinished update goes back, also after a signal
         fi
         if [ "$code" = 4 ]; then
             warn "the rollback failed, the backup is in $BACKUP"
+            notify failed
         else
             [ -e "$BACKUP/complete" ] || rm -rf "$BACKUP"
             warn "rolled back"
+            notify rolled_back
         fi
     fi
     [ -z "$WORK" ] || rm -rf "$WORK"
@@ -262,6 +359,8 @@ cmd_update() {
     download "$latest" || die "cannot download $latest"
     enough_space "$data" || die "not updating"
 
+    FROM_VERSION=$installed
+    TO_VERSION=$latest
     dir="$BACKUP_DIR/$(date +%Y%m%d-%H%M%S)-$installed"
     mkdir -m 700 "$dir" "$dir/data"
     BACKUP=$dir
@@ -281,6 +380,14 @@ cmd_update() {
     rm -f "$BACKUP_DIR/failed"
     prune_backups
     say "updated to $latest, backup in $dir"
+    notify updated
+}
+
+cmd_test_mail() {
+    [ -n "$MAIL_TO" ] || die "OCAPPS_UPDATE_MAIL_TO is not set"
+    send_mail "ocapps test email" "The results of the automatic updates of ocapps will arrive here." ||
+        die "the email could not be sent"
+    say "sent to $MAIL_TO"
 }
 
 main() {
@@ -292,7 +399,8 @@ main() {
     case "$cmd" in
         check) cmd_check ;;
         update) cmd_update "$@" ;;
-        *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+        test-mail) cmd_test_mail ;;
+        *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
     esac
 }
 
