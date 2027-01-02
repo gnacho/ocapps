@@ -16,6 +16,7 @@ Reference: [`docs/SPEC.md`](../docs/SPEC.md) §5.4, §8 (H6) and §9.
 | [`extensions.conf.example`](extensions.conf.example) | Template for `/etc/ocapps/extensions.conf` (app, repo and asset pattern) |
 | [`docker-compose.example.yml`](docker-compose.example.yml) | `ocapps` service for the OpenCloud compose project (§[Docker Compose deployment](#docker-compose-deployment)) |
 | [`ocapps-ext-update.service`](ocapps-ext-update.service) · [`ocapps-ext-update.timer`](ocapps-ext-update.timer) | Optional weekly update |
+| [`ocapps-update.sh`](ocapps-update.sh) · [`ocapps-update.service`](ocapps-update.service) · [`ocapps-update.timer`](ocapps-update.timer) | Optional automatic updates of the ocapps binary (§[Automatic updates of ocapps](#automatic-updates-of-ocapps)) |
 | [`ocapps-thumb-warm.sh`](ocapps-thumb-warm.sh) · [`ocapps-thumb-warm.service`](ocapps-thumb-warm.service) | Pre-generates the photos thumbnail cache (§[Warming up the thumbnail cache](#warming-up-the-thumbnail-cache)) |
 | [`repo-notices/`](repo-notices/) | Draft notices for the app repos' READMEs |
 
@@ -98,6 +99,49 @@ The weekly timer (`ocapps-ext-update.timer`) is optional and ships disabled:
 install -m 644 deploy/ocapps-ext-update.service deploy/ocapps-ext-update.timer /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now ocapps-ext-update.timer
 ```
+
+## Automatic updates of ocapps
+
+`ocapps-ext` only updates the web extensions. `ocapps-update` updates the
+ocapps binary. It is optional and ships disabled. To turn it on, add
+`--auto-update` to the `install.sh` command, or install it by hand:
+
+```sh
+install -m 755 deploy/ocapps-update.sh /usr/local/sbin/ocapps-update
+install -m 644 deploy/ocapps-update.service deploy/ocapps-update.timer /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now ocapps-update.timer
+
+ocapps-update check              # installed and latest version
+ocapps-update update --dry-run   # what the timer would do now
+ocapps-update update --force     # do not wait
+```
+
+The timer runs every day between 05:30 and 06:00. An update:
+
+- Waits until the latest release is 3 days old. If a newer one comes out
+  meanwhile, the wait starts again.
+- Checks the download against the `checksums.txt` of the release.
+- Stops the service and copies the databases and the current binary to
+  `/var/backups/ocapps-update/`. The last 2 copies are kept.
+- Starts the new version. The modules that worked before have to work again.
+- If they do not, it restores the binary and the databases, and does not try
+  that version again.
+
+It does not replace a development build, and it does not update a service that
+is already down. It cannot notice a bug that leaves `/healthz` fine. To go back
+by hand, stop the service and copy `ocapps` and the files in `data/` from the
+backup. Delete the `.db-wal` and `.db-shm` files of the newer version first.
+Anything saved after the update is lost.
+
+Settings go in `/etc/ocapps/update.conf`:
+
+| Variable | Default | |
+|---|---|---|
+| `OCAPPS_UPDATE_MIN_AGE_DAYS` | `3` | Days to wait after a release |
+| `OCAPPS_UPDATE_KEEP` | `2` | Backups to keep |
+| `OCAPPS_UPDATE_START_TIMEOUT` | `180` | Seconds to wait for the new version to start |
+
+The result of each run is in `journalctl -u ocapps-update`.
 
 ## Extension panel inside the app
 

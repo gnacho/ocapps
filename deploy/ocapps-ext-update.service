@@ -7,5 +7,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/ocapps-ext update
+# Exit code 2 means there was nothing to update.
+SuccessExitStatus=2
 # Local builds are never replaced, and a failed verification rolls back.
 Nice=10
