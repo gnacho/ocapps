@@ -136,7 +136,7 @@ check_asset_path() {
     local unit envf
     unit=$(systemctl show -p FragmentPath --value "$SERVICE" 2>/dev/null || true)
     [ -n "$unit" ] || return 0
-    envf=$(grep -ohE '/etc/[^ ]+\.(env|nv)' "$unit" 2>/dev/null | head -1)
+    envf=$(grep -ohE '/etc/[^ ]+\.(env|nv)' "$unit" 2>/dev/null | head -1) || return 0
     [ -n "$envf" ] && [ -r "$envf" ] || return 0
     if ! grep -qE "^WEB_ASSET_APPS_PATH=$APPS_DIR" "$envf"; then
         banner "warning: $envf does not set WEB_ASSET_APPS_PATH=$APPS_DIR"

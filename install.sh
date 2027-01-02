@@ -346,7 +346,8 @@ fi
 run "systemctl daemon-reload"
 run "systemctl enable --now opencloud-apps"
 
-# 4. extensions
+# 4. extensions. One that fails does not stop the rest of the installation.
+FAILED_APPS=""
 if [ "$WITH_EXTENSIONS" = 1 ] && [ -n "$APPS" ]; then
   say "== updater and extensions ($APPS)"
   # The helper runs as root: take it from the same tag as the binary that was
@@ -378,12 +379,17 @@ if [ "$WITH_EXTENSIONS" = 1 ] && [ -n "$APPS" ]; then
       "notes|gnacho/ocnotes|^notes-[0-9.]+\\.zip\$" \
       "ocphotos|gnacho/ocphotos|^ocphotos-[0-9.]+\\.zip\$" > "$ETC/extensions.conf"
   fi
+  # A new OpenCloud may not have the directory of the web apps yet.
+  if [ -d /etc/opencloud ]; then run "mkdir -p '${OCAPPS_EXT_APPS_DIR:-/etc/opencloud/web/assets/apps}'"; fi
   old_ifs=$IFS; IFS=','
   for app in $APPS; do
     IFS=$old_ifs
     [ -n "$app" ] || continue
     say "   - $app"
-    run "'$HELPER' install '$app'"
+    if ! run "'$HELPER' install '$app'"; then
+      say "   $app failed, going on with the rest"
+      FAILED_APPS="$FAILED_APPS $app"
+    fi
     IFS=','
   done
   IFS=$old_ifs
@@ -451,4 +457,11 @@ else
   if [ -x "$HELPER" ]; then "$HELPER" list || true; fi
   say ""
   report_proxy
+fi
+
+if [ -n "$FAILED_APPS" ]; then
+  say ""
+  echo "error: ocapps is installed, but these extensions failed:$FAILED_APPS" >&2
+  echo "       See the messages above. Try again with: ocapps-ext install <app>" >&2
+  exit 1
 fi
