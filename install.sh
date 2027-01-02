@@ -200,9 +200,9 @@ report_proxy() {
 if [ "$UNINSTALL" = 1 ]; then
   need_root
   say "== stopping and removing the service"
-  run "systemctl disable --now ocapps-update.timer 2>/dev/null || true"
+  run "systemctl disable --now ocapps-update.timer ocapps-update-recover.service 2>/dev/null || true"
   run "systemctl disable --now opencloud-apps 2>/dev/null || true"
-  run "rm -f '$UNIT' '$UPDATE_BIN' /etc/systemd/system/ocapps-update.service /etc/systemd/system/ocapps-update.timer"
+  run "rm -f '$UNIT' '$UPDATE_BIN' /etc/systemd/system/ocapps-update.service /etc/systemd/system/ocapps-update.timer /etc/systemd/system/ocapps-update-recover.service"
   run "systemctl daemon-reload"
   run "rm -f '$BIN'"
   say "  kept: $ETC, /var/lib/ocapps and $HELPER"
@@ -396,7 +396,7 @@ if [ "$AUTO_UPDATE" = 0 ]; then
   say "   disabled"
 else
   raw="https://raw.githubusercontent.com/$REPO/$VERSION/deploy"
-  units="ocapps-update.service ocapps-update.timer"
+  units="ocapps-update.service ocapps-update.timer ocapps-update-recover.service"
   timers="ocapps-update.timer"
   if [ -x "$HELPER" ] || { [ "$DRY_RUN" = 1 ] && [ "$WITH_EXTENSIONS" = 1 ]; }; then
     units="$units ocapps-ext-update.service ocapps-ext-update.timer"
@@ -420,6 +420,7 @@ else
     fi
     run "systemctl daemon-reload"
     run "systemctl enable --now $timers"
+    run "systemctl enable ocapps-update-recover.service"
   else
     # Releases before 0.1.41 do not have these files.
     say "   not available for $VERSION, skipped"

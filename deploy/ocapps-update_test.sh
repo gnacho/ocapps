@@ -46,12 +46,16 @@ stub systemctl <<'S'
 #!/usr/bin/env bash
 echo "$1" >> "$T/calls"
 case "$1" in
-    stop) rm -f "$T/pid" ;;
+    stop)
+        rm -f "$T/pid"
+        if [ -e "$T/kill-stop" ]; then rm "$T/kill-stop"; kill -KILL "$PPID"; fi ;;
     start)
+        [ ! -e "$T/pid" ] || exit 0
         read -r version mode < "$T/bin/ocapps"
         printf ' %s' "$version" >> "$T/data/news/ocnews.db"
         echo "wal $version" > "$T/data/news/ocnews.db-wal"
         [ "$mode" = crash ] || echo "$RANDOM" > "$T/pid"
+        if [ -e "$T/kill-start" ]; then rm "$T/kill-start"; kill -KILL "$PPID"; fi
         if [ -e "$T/signal" ]; then rm "$T/signal"; kill -TERM "$PPID"; fi ;;
     show) cat "$T/pid" 2>/dev/null || echo 0 ;;
 esac
@@ -83,7 +87,7 @@ S
 export PATH="$work/stubs:$PATH"
 
 setup() { # setup <installed> <latest> <mode of latest> <age in days>
-    rm -rf "${work:?}"/{bin,data,backups,assets,calls,full,signal}
+    rm -rf "${work:?}"/{bin,data,backups,assets,calls,full,signal,kill-stop,kill-start}
     mkdir -p "$work"/{bin,data/news,data/notes,assets}
     printf 'OCAPPS_LISTEN_ADDR=0.0.0.0:8099\nOCAPPS_DATA_DIR=%s\n' "$work/data" > "$work/settings"
     echo "$1 ok" > "$work/bin/ocapps"
@@ -144,6 +148,50 @@ touch "$work/full"
 run update
 expect "a failed backup changes nothing" "3 0.1.9 ok yes" "$code $(bin) $(running)"
 expect "an incomplete backup is removed" "0" "$(find "$work/backups" -maxdepth 1 -name '20*' | wc -l)"
+
+# --- power cuts: the script dies without going back ------------------------
+pending() { [ -e "$work/backups/pending" ] && echo pending || echo clean; }
+
+setup 0.1.9 0.1.10 crash 4
+touch "$work/kill-start"
+run update
+expect "cut with a bad version: it stays down" "137 0.1.10 crash no pending" "$code $(bin) $(running) $(pending)"
+run recover
+expect "recover goes back" "3 0.1.9 ok yes clean" "$code $(bin) $(running) $(pending)"
+expect "recover restores the databases" "news 0.1.9" "$(db)"
+
+setup 0.1.9 0.1.10 crash 4
+touch "$work/kill-start"
+run update
+run update
+expect "the daily run recovers too" "3 0.1.9 ok yes clean" "$code $(bin) $(running) $(pending)"
+
+setup 0.1.9 0.1.10 ok 4
+touch "$work/kill-start"
+run update
+run recover
+expect "cut with a good version: it is kept" "0 0.1.10 ok yes clean" "$code $(bin) $(running) $(pending)"
+expect "and its data too" "news 0.1.10" "$(db)"
+
+setup 0.1.9 0.1.10 ok 4
+touch "$work/kill-stop"
+run update
+expect "cut before the backup" "137 0.1.9 ok no pending" "$code $(bin) $(running) $(pending)"
+run recover
+expect "recover starts the old version" "0 0.1.9 ok yes clean 0" \
+    "$code $(bin) $(running) $(pending) $(find "$work/backups" -maxdepth 1 -name '20*' | wc -l)"
+
+# cut in the middle of going back, and then started by hand
+setup 0.1.9 0.1.10 crash 4
+touch "$work/kill-start"
+run update
+echo "0.1.9 ok" > "$work/bin/ocapps"
+echo by-hand > "$work/data/news/ocnews.db"
+run recover
+expect "a version that works is not restored over" "0 by-hand clean" "$code $(head -1 "$work/data/news/ocnews.db") $(pending)"
+
+run recover
+expect "without an unfinished update it does nothing" "0 no unfinished update" "$code $out"
 
 # --- cases that must not touch the service ---------------------------------
 setup 0.1.9 0.1.10 ok 4

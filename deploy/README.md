@@ -16,7 +16,7 @@ Reference: [`docs/SPEC.md`](../docs/SPEC.md) §5.4, §8 (H6) and §9.
 | [`extensions.conf.example`](extensions.conf.example) | Template for `/etc/ocapps/extensions.conf` (app, repo and asset pattern) |
 | [`docker-compose.example.yml`](docker-compose.example.yml) | `ocapps` service for the OpenCloud compose project (§[Docker Compose deployment](#docker-compose-deployment)) |
 | [`ocapps-ext-update.service`](ocapps-ext-update.service) · [`ocapps-ext-update.timer`](ocapps-ext-update.timer) | Optional weekly update |
-| [`ocapps-update.sh`](ocapps-update.sh) · [`ocapps-update.service`](ocapps-update.service) · [`ocapps-update.timer`](ocapps-update.timer) | Automatic updates of the ocapps binary (§[Automatic updates of ocapps](#automatic-updates-of-ocapps)) |
+| [`ocapps-update.sh`](ocapps-update.sh) · [`ocapps-update.service`](ocapps-update.service) · [`ocapps-update.timer`](ocapps-update.timer) · [`ocapps-update-recover.service`](ocapps-update-recover.service) | Automatic updates of the ocapps binary (§[Automatic updates of ocapps](#automatic-updates-of-ocapps)) |
 | [`ocapps-thumb-warm.sh`](ocapps-thumb-warm.sh) · [`ocapps-thumb-warm.service`](ocapps-thumb-warm.service) | Pre-generates the photos thumbnail cache (§[Warming up the thumbnail cache](#warming-up-the-thumbnail-cache)) |
 | [`repo-notices/`](repo-notices/) | Draft notices for the app repos' READMEs |
 
@@ -108,8 +108,9 @@ To install `ocapps-update` by hand:
 
 ```sh
 install -m 755 deploy/ocapps-update.sh /usr/local/sbin/ocapps-update
-install -m 644 deploy/ocapps-update.service deploy/ocapps-update.timer /etc/systemd/system/
+install -m 644 deploy/ocapps-update*.service deploy/ocapps-update.timer /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now ocapps-update.timer
+systemctl enable ocapps-update-recover.service
 
 ocapps-update check              # installed and latest version
 ocapps-update update --dry-run   # what the timer would do now
@@ -127,6 +128,8 @@ The timer runs every day between 05:30 and 06:00. An update:
 - Starts the new version. The modules that worked before have to work again.
 - If they do not, it restores the binary and the databases, and does not try
   that version again.
+- If a power cut stops it halfway, the next boot finishes it: the new version
+  stays if it works, and otherwise the backup is restored.
 
 It does not replace a development build, and it does not update a service that
 is already down. It cannot notice a bug that leaves `/healthz` fine. To go back
