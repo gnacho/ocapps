@@ -113,6 +113,14 @@ else
 fi
 unset -f curl
 
+# --- check_asset_path ------------------------------------------------------
+# A unit without an environment file must not end the script before the restart.
+printf '[Service]\nExecStart=/usr/bin/opencloud server\n' > "$work/opencloud.service"
+systemctl() { printf '%s\n' "$work/opencloud.service"; }
+expect "a unit without an environment file is accepted" "goes on" \
+    "$(set -e; check_asset_path; echo "goes on")"
+unset -f systemctl
+
 if [ "$failures" -gt 0 ]; then
     printf '\n%s test(s) failed\n' "$failures" >&2
     exit 1
