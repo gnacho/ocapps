@@ -7,7 +7,8 @@
 #   --url URL            public OpenCloud URL (required, except with --dry-run)
 #   --apps a,b,c         extensions to install (default: news,notes,ocphotos)
 #   --no-extensions      backend only
-#   --auto-update        daily check that installs new ocapps releases
+#   --no-auto-update     do not install new releases automatically
+#   --notify-mail ADDR   send the result of each update to this address
 #   --admin-token TOK    enables the extensions panel (/ocapps-admin/)
 #   --listen ADDR        listen address written to the env (default: 127.0.0.1:8077)
 #   --version vX.Y.Z     binary version (default: latest release)
@@ -33,7 +34,8 @@ UPDATER_URL="${UPDATER_URL:-}" # default: the script of the release being instal
 OC_URL=""
 APPS="news,notes,ocphotos"
 WITH_EXTENSIONS=1
-AUTO_UPDATE=0
+AUTO_UPDATE=1
+NOTIFY_MAIL=""
 ADMIN_TOKEN=""
 LISTEN="127.0.0.1:8077"
 VERSION=""
@@ -53,7 +55,8 @@ while [ $# -gt 0 ]; do
     --apps) shift; APPS="${1:-}" ;;
     --apps=*) APPS="${1#*=}" ;;
     --no-extensions) WITH_EXTENSIONS=0 ;;
-    --auto-update) AUTO_UPDATE=1 ;;
+    --no-auto-update) AUTO_UPDATE=0 ;;
+    --notify-mail) shift; NOTIFY_MAIL="${1:-}" ;;
     --admin-token) shift; ADMIN_TOKEN="${1:-}" ;;
     --admin-token=*) ADMIN_TOKEN="${1#*=}" ;;
     --listen) shift; LISTEN="${1:-}" ;;
@@ -386,18 +389,41 @@ if [ "$WITH_EXTENSIONS" = 1 ] && [ -n "$APPS" ]; then
   IFS=$old_ifs
 fi
 
-# 5. automatic updates
-# An existing copy is refreshed even without the flag, like the helper above.
-if [ "$AUTO_UPDATE" = 1 ] || [ -e "$UPDATE_BIN" ]; then
-  say "== automatic updates"
+# 5. automatic updates, on unless --no-auto-update
+say "== automatic updates"
+if [ "$AUTO_UPDATE" = 0 ]; then
+  run "systemctl disable --now ocapps-update.timer ocapps-ext-update.timer 2>/dev/null || true"
+  say "   disabled"
+else
   raw="https://raw.githubusercontent.com/$REPO/$VERSION/deploy"
-  for f in ocapps-update.sh ocapps-update.service ocapps-update.timer; do
-    run "curl -fsSL --proto '=https' -o '$tmp/$f' '$raw/$f'"
+  units="ocapps-update.service ocapps-update.timer"
+  timers="ocapps-update.timer"
+  if [ -x "$HELPER" ] || { [ "$DRY_RUN" = 1 ] && [ "$WITH_EXTENSIONS" = 1 ]; }; then
+    units="$units ocapps-ext-update.service ocapps-ext-update.timer"
+    timers="$timers ocapps-ext-update.timer"
+  fi
+  fetched=1
+  for f in ocapps-update.sh $units; do
+    run "curl -fsSL --proto '=https' -o '$tmp/$f' '$raw/$f'" || { fetched=0; break; }
   done
-  run "install -m 755 -o root -g root '$tmp/ocapps-update.sh' '$UPDATE_BIN'"
-  run "install -m 644 -o root -g root '$tmp/ocapps-update.service' '$tmp/ocapps-update.timer' /etc/systemd/system/"
-  run "systemctl daemon-reload"
-  if [ "$AUTO_UPDATE" = 1 ]; then run "systemctl enable --now ocapps-update.timer"; fi
+  if [ "$fetched" = 1 ]; then
+    run "install -m 755 -o root -g root '$tmp/ocapps-update.sh' '$UPDATE_BIN'"
+    for f in $units; do run "install -m 644 -o root -g root '$tmp/$f' /etc/systemd/system/"; done
+    if [ -n "$NOTIFY_MAIL" ]; then
+      if [ "$DRY_RUN" = 1 ]; then
+        say "  [dry-run] OCAPPS_UPDATE_MAIL_TO=$NOTIFY_MAIL in $ETC/update.conf"
+      else
+        touch "$ETC/update.conf"
+        sed -i '/^OCAPPS_UPDATE_MAIL_TO=/d' "$ETC/update.conf"
+        printf 'OCAPPS_UPDATE_MAIL_TO=%s\n' "$NOTIFY_MAIL" >> "$ETC/update.conf"
+      fi
+    fi
+    run "systemctl daemon-reload"
+    run "systemctl enable --now $timers"
+  else
+    # Releases before 0.1.41 do not have these files.
+    say "   not available for $VERSION, skipped"
+  fi
 fi
 
 say ""

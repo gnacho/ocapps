@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -32,6 +33,7 @@ import (
 	"github.com/gnacho/ocapps/internal/photos"
 	"github.com/gnacho/ocapps/internal/prm"
 	prmapi "github.com/gnacho/ocapps/internal/prm/api"
+	"github.com/gnacho/ocapps/internal/updatenotice"
 )
 
 // Version by ldflags (goreleaser / Dockerfile):
@@ -313,6 +315,8 @@ func wire(cfg *config.Config, log *slog.Logger) *app {
 	a.mux.HandleFunc("GET /healthz", a.handleHealthz)
 	a.mux.HandleFunc("GET /readyz", a.handleReadyz)
 	a.wireExtensions(log)
+	updatenotice.Register(a.mux, gv, cfg.DataDir,
+		newsapi.Base, strings.TrimSuffix(notesapi.Base, "/"), photos.PublicPrefix)
 	return a
 }
 

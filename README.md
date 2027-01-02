@@ -328,8 +328,9 @@ curl -fsSL https://raw.githubusercontent.com/gnacho/ocapps/main/install.sh \
   | sudo sh -s -- --url https://cloud.example.com
 ```
 
-Add `--auto-update` to install new ocapps releases automatically, with a backup
-and a way back if the new version does not start. See
+New releases are installed automatically, with a backup and a way back if the
+new version does not start. `--notify-mail you@example.com` sends you the
+result, and `--no-auto-update` turns it off. See
 [deploy/README.md](deploy/README.md#automatic-updates-of-ocapps).
 
 It does everything: the `ocapps` user, the binary, `/etc/ocapps/env`, the

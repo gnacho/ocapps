@@ -19,6 +19,7 @@ export OCAPPS_UPDATE_ENV="$work/settings"
 export OCAPPS_UPDATE_BACKUP_DIR="$work/backups"
 export OCAPPS_UPDATE_START_TIMEOUT=3
 export OCAPPS_UPDATE_SETTLE=0
+export OCAPPS_UPDATE_SMTP_FILE="$work/smtp"
 
 failures=0
 expect() { # expect <description> <expected> <actual>
@@ -179,6 +180,48 @@ mkdir -p "$work"/backups/{20260101-000000-0.1.1,20260102-000000-0.1.2,20260103-0
 run update
 expect "only the last two backups are kept" "2 no" \
     "$(find "$work/backups" -maxdepth 1 -name '20*' | wc -l) $([ -e "$work/backups/20260102-000000-0.1.2" ] && echo yes || echo no)"
+
+# --- telling the result ----------------------------------------------------
+notice() { sed -n 's/.*"result":"\([a-z_]*\)","from":"\([^"]*\)","to":"\([^"]*\)".*/\1 \2 \3/p' "$work/data/update-notice.json" 2>/dev/null || true; }
+cat > "$work/smtpd.py" <<'S'
+import socket, sys
+s = socket.create_server(("127.0.0.1", 0)); open(sys.argv[1] + ".port", "w").write(str(s.getsockname()[1]))
+while True:
+    c, _ = s.accept(); f = c.makefile("rwb", 0); f.write(b"220 x\r\n"); data = False
+    for line in f:
+        if data:
+            open(sys.argv[1], "ab").write(line); data = line != b".\r\n"
+            if not data: f.write(b"250 ok\r\n")
+        elif line.upper().startswith(b"DATA"): data = True; f.write(b"354 go\r\n")
+        elif line.upper().startswith(b"QUIT"): f.write(b"221 bye\r\n"); break
+        else: f.write(b"250 ok\r\n")
+    c.close()
+S
+python3 "$work/smtpd.py" "$work/mail" & smtpd=$!
+trap 'kill "$smtpd" 2>/dev/null; rm -rf "$work"' EXIT
+for _ in $(seq 50); do [ -s "$work/mail.port" ] && break; sleep 0.1; done
+smtp() { # smtp <port>
+    printf 'NOTIFICATIONS_SMTP_HOST=127.0.0.1\nNOTIFICATIONS_SMTP_PORT="%s"\nNOTIFICATIONS_SMTP_SENDER=Cloud <cloud@example.com>\nNOTIFICATIONS_SMTP_ENCRYPTION=none\n' "$1" > "$work/smtp"
+}
+
+setup 0.1.9 0.1.10 ok 4; run update
+expect "without an address the extensions tell it" "0 updated 0.1.9 0.1.10" "$code $(notice)"
+setup 0.1.9 0.1.10 crash 4; run update
+expect "a rollback is told too" "3 rolled_back 0.1.9 0.1.10" "$code $(notice)"
+
+export OCAPPS_UPDATE_MAIL_TO=admin@example.com
+smtp "$(cat "$work/mail.port")"
+setup 0.1.9 0.1.10 ok 4; echo old > "$work/data/update-notice.json"; run update
+expect "a good update is sent by email" "0 1 no" \
+    "$code $(grep -c '^Subject: ocapps updated to 0.1.10' "$work/mail") $([ -e "$work/data/update-notice.json" ] && echo yes || echo no)"
+: > "$work/mail"; setup 0.1.9 0.1.10 crash 4; run update
+expect "a rollback is sent by email" "3 1" "$code $(grep -c '^Subject: ocapps could not be updated' "$work/mail")"
+smtp 1
+setup 0.1.9 0.1.10 ok 4; run update
+expect "if the email fails the extensions tell it" "0 updated 0.1.9 0.1.10" "$code $(notice)"
+rm "$work/smtp"
+setup 0.1.9 0.1.10 crash 4; run update
+expect "no SMTP settings: same, after a rollback" "3 rolled_back 0.1.9 0.1.10" "$code $(notice)"
 
 if [ "$failures" != 0 ]; then printf '%s failed\n' "$failures"; exit 1; fi
 echo "all passed"

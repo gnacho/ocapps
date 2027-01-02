@@ -16,7 +16,7 @@ Reference: [`docs/SPEC.md`](../docs/SPEC.md) §5.4, §8 (H6) and §9.
 | [`extensions.conf.example`](extensions.conf.example) | Template for `/etc/ocapps/extensions.conf` (app, repo and asset pattern) |
 | [`docker-compose.example.yml`](docker-compose.example.yml) | `ocapps` service for the OpenCloud compose project (§[Docker Compose deployment](#docker-compose-deployment)) |
 | [`ocapps-ext-update.service`](ocapps-ext-update.service) · [`ocapps-ext-update.timer`](ocapps-ext-update.timer) | Optional weekly update |
-| [`ocapps-update.sh`](ocapps-update.sh) · [`ocapps-update.service`](ocapps-update.service) · [`ocapps-update.timer`](ocapps-update.timer) | Optional automatic updates of the ocapps binary (§[Automatic updates of ocapps](#automatic-updates-of-ocapps)) |
+| [`ocapps-update.sh`](ocapps-update.sh) · [`ocapps-update.service`](ocapps-update.service) · [`ocapps-update.timer`](ocapps-update.timer) | Automatic updates of the ocapps binary (§[Automatic updates of ocapps](#automatic-updates-of-ocapps)) |
 | [`ocapps-thumb-warm.sh`](ocapps-thumb-warm.sh) · [`ocapps-thumb-warm.service`](ocapps-thumb-warm.service) | Pre-generates the photos thumbnail cache (§[Warming up the thumbnail cache](#warming-up-the-thumbnail-cache)) |
 | [`repo-notices/`](repo-notices/) | Draft notices for the app repos' READMEs |
 
@@ -103,8 +103,8 @@ systemctl daemon-reload && systemctl enable --now ocapps-ext-update.timer
 ## Automatic updates of ocapps
 
 `ocapps-ext` only updates the web extensions. `ocapps-update` updates the
-ocapps binary. It is optional and ships disabled. To turn it on, add
-`--auto-update` to the `install.sh` command, or install it by hand:
+ocapps binary. `install.sh` turns on both, unless `--no-auto-update` is given.
+To install `ocapps-update` by hand:
 
 ```sh
 install -m 755 deploy/ocapps-update.sh /usr/local/sbin/ocapps-update
@@ -114,6 +114,7 @@ systemctl daemon-reload && systemctl enable --now ocapps-update.timer
 ocapps-update check              # installed and latest version
 ocapps-update update --dry-run   # what the timer would do now
 ocapps-update update --force     # do not wait
+ocapps-update test-mail          # check the email settings
 ```
 
 The timer runs every day between 05:30 and 06:00. An update:
@@ -133,11 +134,24 @@ by hand, stop the service and copy `ocapps` and the files in `data/` from the
 backup. Delete the `.db-wal` and `.db-shm` files of the newer version first.
 Anything saved after the update is lost.
 
+The administrator is told after an update and after a rollback:
+
+- By email, if `OCAPPS_UPDATE_MAIL_TO` is set. It uses the
+  `NOTIFICATIONS_SMTP_*` settings of OpenCloud. `install.sh --notify-mail`
+  sets the address.
+- Otherwise, or if the email cannot be sent, with a ribbon in OpenCloud. Only
+  administrators see it. It needs a version of the news, notes or photos
+  extension that supports it.
+
+If going back also fails, ocapps is down and only the email can tell.
+
 Settings go in `/etc/ocapps/update.conf`:
 
 | Variable | Default | |
 |---|---|---|
 | `OCAPPS_UPDATE_MIN_AGE_DAYS` | `3` | Days to wait after a release |
+| `OCAPPS_UPDATE_MAIL_TO` | | Address for the results |
+| `OCAPPS_UPDATE_SMTP_FILE` | `/etc/opencloud/opencloud.env` | File with the `NOTIFICATIONS_SMTP_*` settings |
 | `OCAPPS_UPDATE_KEEP` | `2` | Backups to keep |
 | `OCAPPS_UPDATE_START_TIMEOUT` | `180` | Seconds to wait for the new version to start |
 
