@@ -1,0 +1,15 @@
+[Unit]
+Description=Update ocapps from its GitHub releases
+Documentation=https://github.com/gnacho/ocapps/tree/main/deploy
+# Not After=opencloud-apps.service: stopping this unit would then deadlock with
+# the stop of that service during the rollback. The timer has that ordering.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Optional settings, for example OCAPPS_UPDATE_MIN_AGE_DAYS=7.
+EnvironmentFile=-/etc/ocapps/update.conf
+ExecStart=/usr/local/sbin/ocapps-update update
+# Time to go back to the previous version if the update is interrupted.
+TimeoutStopSec=10min

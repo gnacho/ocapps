@@ -7,6 +7,7 @@
 #   --url URL            public OpenCloud URL (required, except with --dry-run)
 #   --apps a,b,c         extensions to install (default: news,notes,ocphotos)
 #   --no-extensions      backend only
+#   --auto-update        daily check that installs new ocapps releases
 #   --admin-token TOK    enables the extensions panel (/ocapps-admin/)
 #   --listen ADDR        listen address written to the env (default: 127.0.0.1:8077)
 #   --version vX.Y.Z     binary version (default: latest release)
@@ -24,6 +25,7 @@ BIN="/usr/local/bin/ocapps"
 ETC="/etc/ocapps"
 UNIT="/etc/systemd/system/opencloud-apps.service"
 HELPER="/usr/local/sbin/ocapps-ext"
+UPDATE_BIN="/usr/local/sbin/ocapps-update"
 APPS_DIR="/etc/opencloud/web/assets/apps"
 SERVICE="opencloud"
 UPDATER_URL="${UPDATER_URL:-}" # default: the script of the release being installed (see step 4)
@@ -31,6 +33,7 @@ UPDATER_URL="${UPDATER_URL:-}" # default: the script of the release being instal
 OC_URL=""
 APPS="news,notes,ocphotos"
 WITH_EXTENSIONS=1
+AUTO_UPDATE=0
 ADMIN_TOKEN=""
 LISTEN="127.0.0.1:8077"
 VERSION=""
@@ -50,6 +53,7 @@ while [ $# -gt 0 ]; do
     --apps) shift; APPS="${1:-}" ;;
     --apps=*) APPS="${1#*=}" ;;
     --no-extensions) WITH_EXTENSIONS=0 ;;
+    --auto-update) AUTO_UPDATE=1 ;;
     --admin-token) shift; ADMIN_TOKEN="${1:-}" ;;
     --admin-token=*) ADMIN_TOKEN="${1#*=}" ;;
     --listen) shift; LISTEN="${1:-}" ;;
@@ -193,8 +197,9 @@ report_proxy() {
 if [ "$UNINSTALL" = 1 ]; then
   need_root
   say "== stopping and removing the service"
+  run "systemctl disable --now ocapps-update.timer 2>/dev/null || true"
   run "systemctl disable --now opencloud-apps 2>/dev/null || true"
-  run "rm -f '$UNIT'"
+  run "rm -f '$UNIT' '$UPDATE_BIN' /etc/systemd/system/ocapps-update.service /etc/systemd/system/ocapps-update.timer"
   run "systemctl daemon-reload"
   run "rm -f '$BIN'"
   say "  kept: $ETC, /var/lib/ocapps and $HELPER"
@@ -379,6 +384,20 @@ if [ "$WITH_EXTENSIONS" = 1 ] && [ -n "$APPS" ]; then
     IFS=','
   done
   IFS=$old_ifs
+fi
+
+# 5. automatic updates
+# An existing copy is refreshed even without the flag, like the helper above.
+if [ "$AUTO_UPDATE" = 1 ] || [ -e "$UPDATE_BIN" ]; then
+  say "== automatic updates"
+  raw="https://raw.githubusercontent.com/$REPO/$VERSION/deploy"
+  for f in ocapps-update.sh ocapps-update.service ocapps-update.timer; do
+    run "curl -fsSL --proto '=https' -o '$tmp/$f' '$raw/$f'"
+  done
+  run "install -m 755 -o root -g root '$tmp/ocapps-update.sh' '$UPDATE_BIN'"
+  run "install -m 644 -o root -g root '$tmp/ocapps-update.service' '$tmp/ocapps-update.timer' /etc/systemd/system/"
+  run "systemctl daemon-reload"
+  if [ "$AUTO_UPDATE" = 1 ]; then run "systemctl enable --now ocapps-update.timer"; fi
 fi
 
 say ""
