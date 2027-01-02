@@ -5,6 +5,7 @@
 # Usage:
 #   ocapps-update check                      show installed and latest version
 #   ocapps-update update [--dry-run] [--force]
+#   ocapps-update recover                    finish an update cut by a power loss
 #   ocapps-update test-mail                  send a test email
 #
 # update waits until the latest release is OCAPPS_UPDATE_MIN_AGE_DAYS old
@@ -139,8 +140,10 @@ copy_databases() { # copy_databases <from> <to>
     local f
     while IFS= read -r f; do
         mkdir -p "$2/$(dirname "$f")" || return 1
-        cp -p "$1/$f" "$2/$f" || return 1
+        # By rename, so an interruption never leaves half a file.
+        cp -p "$1/$f" "$2/$f.copying" && mv -f "$2/$f.copying" "$2/$f" || return 1
     done < <(db_files "$1")
+    sync -f "$2"
 }
 
 wait_healthy() { # wait_healthy <version>
@@ -224,7 +227,7 @@ notify() {
             body="ocapps was updated from $FROM_VERSION to $TO_VERSION." ;;
         rolled_back)
             subject="ocapps could not be updated to $TO_VERSION"
-            body="The update from $FROM_VERSION to $TO_VERSION failed. ocapps $FROM_VERSION is running again with its data. $TO_VERSION will not be tried again." ;;
+            body="The update from $FROM_VERSION to $TO_VERSION failed. ocapps $FROM_VERSION is running again with its data." ;;
         *)
             subject="ocapps is not running: the update to $TO_VERSION failed"
             body="The update from $FROM_VERSION to $TO_VERSION failed, and so did going back. The backup is in $BACKUP." ;;
@@ -255,12 +258,14 @@ restore() {
     local data f
     data=$(env_value OCAPPS_DATA_DIR /var/lib/ocapps)
     systemctl stop "$SERVICE" || return 1
-    replace_binary "$BACKUP/ocapps" || return 1
     # A -wal left by the new version must not be replayed on the old database.
     while IFS= read -r f; do
         case "$f" in *-wal|*-shm) rm -f "$data/$f" || return 1 ;; esac
     done < <(db_files "$data")
     copy_databases "$BACKUP/data" "$data" || return 1
+    # Last: the old binary in place means that the databases are back too.
+    replace_binary "$BACKUP/ocapps" || return 1
+    sync -f "$BIN"
     systemctl start "$SERVICE"
 }
 
@@ -285,6 +290,7 @@ finish() { # EXIT trap: an unfinished update goes back, also after a signal
             warn "the rollback failed, the backup is in $BACKUP"
             notify failed
         else
+            rm -f "$BACKUP_DIR/pending"
             [ -e "$BACKUP/complete" ] || rm -rf "$BACKUP"
             warn "rolled back"
             notify rolled_back
@@ -292,6 +298,52 @@ finish() { # EXIT trap: an unfinished update goes back, also after a signal
     fi
     [ -z "$WORK" ] || rm -rf "$WORK"
     exit "$code"
+}
+
+take_lock() {
+    install -d -m 700 "$BACKUP_DIR"
+    exec 9> "$BACKUP_DIR/lock"
+    flock -n 9 || die "another update is running"
+}
+
+# The update finished well: TO_VERSION stays.
+accept() {
+    BACKUP=''
+    rm -f "$BACKUP_DIR/failed" "$BACKUP_DIR/pending"
+}
+
+# An update writes its state to "pending" and removes it at the end. If it is
+# still there, a power cut or a kill stopped the script before it could go back.
+cmd_recover() {
+    local end now version=''
+    [ "$(id -u)" = 0 ] || die "run as root"
+    [ -e "$BACKUP_DIR/pending" ] || { say "no unfinished update"; return 0; }
+    take_lock
+    { read -r BACKUP; read -r FROM_VERSION; read -r TO_VERSION; read -r OLD_HEALTH; } < "$BACKUP_DIR/pending"
+    say "the update from $FROM_VERSION to $TO_VERSION was interrupted"
+    trap finish EXIT
+    trap 'exit 1' INT TERM HUP
+    systemctl start "$SERVICE" || true
+    end=$((SECONDS + START_TIMEOUT))
+    while [ "$SECONDS" -lt "$end" ]; do
+        if now=$(health) && version=$(printf '%s' "$now" | health_version) && healthy "$now" "$version"; then
+            break
+        fi
+        version=''
+        sleep 1
+    done
+    # What works is kept, whatever version it is: it may have newer data.
+    if [ -z "$version" ] || ! wait_healthy "$version"; then return 3; fi
+    [ -e "$BACKUP/complete" ] || rm -rf "$BACKUP"
+    say "ocapps $version works, nothing to restore"
+    if [ "$version" = "$TO_VERSION" ]; then
+        accept
+        notify updated
+    else
+        BACKUP=''
+        rm -f "$BACKUP_DIR/pending"
+        if [ "$version" = "$FROM_VERSION" ]; then notify rolled_back; fi
+    fi
 }
 
 prune_backups() {
@@ -321,6 +373,12 @@ cmd_update() {
     [[ "$MIN_AGE_DAYS" =~ ^[0-9]+$ ]] || die "OCAPPS_UPDATE_MIN_AGE_DAYS must be a number"
     [[ "$KEEP_BACKUPS" =~ ^[1-9][0-9]*$ ]] || die "OCAPPS_UPDATE_KEEP must be 1 or more"
 
+    if [ -e "$BACKUP_DIR/pending" ]; then
+        if [ "$dry" = 1 ]; then say "there is an unfinished update, it would be recovered"; return 0; fi
+        cmd_recover
+        return 0
+    fi
+
     # A service that is already broken is not updated: a bad release could not
     # be told apart from the earlier problem.
     OLD_HEALTH=$(health) || die "ocapps does not answer on $(health_url), not updating"
@@ -348,9 +406,7 @@ cmd_update() {
     say "$installed -> $latest"
     if [ "$dry" = 1 ]; then say "dry run, nothing changed"; return 0; fi
 
-    install -d -m 700 "$BACKUP_DIR"
-    exec 9> "$BACKUP_DIR/lock"
-    flock -n 9 || die "another update is running"
+    take_lock
     trap finish EXIT
     trap 'exit 1' INT TERM HUP
     WORK=$(mktemp -d)
@@ -363,21 +419,24 @@ cmd_update() {
     TO_VERSION=$latest
     dir="$BACKUP_DIR/$(date +%Y%m%d-%H%M%S)-$installed"
     mkdir -m 700 "$dir" "$dir/data"
+    printf '%s\n' "$dir" "$installed" "$latest" "$(printf '%s' "$OLD_HEALTH" | tr -d '\n')" > "$BACKUP_DIR/pending.new"
+    mv -f "$BACKUP_DIR/pending.new" "$BACKUP_DIR/pending"
+    sync -f "$BACKUP_DIR"
     BACKUP=$dir
     systemctl stop "$SERVICE"
     copy_databases "$data" "$dir/data"
     cp -p "$BIN" "$dir/ocapps"
     sync -f "$dir"
     touch "$dir/complete"
-    # Written first and removed on success, so a power cut counts as a failure.
+    # Written first and removed on success.
     printf '%s\n' "$latest" > "$BACKUP_DIR/failed"
+    sync -f "$BACKUP_DIR"
     chown root:root "$WORK/ocapps"
     replace_binary "$WORK/ocapps"
     systemctl start "$SERVICE"
     wait_healthy "$latest" || { warn "$latest did not become healthy"; return 3; }
 
-    BACKUP=''
-    rm -f "$BACKUP_DIR/failed"
+    accept
     prune_backups
     say "updated to $latest, backup in $dir"
     notify updated
@@ -399,8 +458,9 @@ main() {
     case "$cmd" in
         check) cmd_check ;;
         update) cmd_update "$@" ;;
+        recover) cmd_recover ;;
         test-mail) cmd_test_mail ;;
-        *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+        *) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
     esac
 }
 

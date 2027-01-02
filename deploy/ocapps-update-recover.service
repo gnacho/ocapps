@@ -1,0 +1,14 @@
+[Unit]
+Description=Finish an ocapps update that was interrupted by a power loss
+Documentation=https://github.com/gnacho/ocapps/tree/main/deploy
+ConditionPathExists=/var/backups/ocapps-update/pending
+
+[Service]
+# Not oneshot, so it does not hold the boot while it waits for ocapps.
+Type=exec
+EnvironmentFile=-/etc/ocapps/update.conf
+ExecStart=/usr/local/sbin/ocapps-update recover
+TimeoutStopSec=10min
+
+[Install]
+WantedBy=multi-user.target
