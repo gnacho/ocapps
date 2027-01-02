@@ -139,7 +139,7 @@ func itemExtent(p []byte, id uint32) (int64, int64, bool, error) {
 		_, ok3 := r(2) // data reference index
 		base, ok4 := r(baseSize)
 		extents, ok5 := r(2)
-		if !(ok1 && ok2 && ok3 && ok4 && ok5) {
+		if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
 			return 0, 0, false, errors.New("heif: short iloc")
 		}
 		var firstOff, firstLen uint64
@@ -147,7 +147,7 @@ func itemExtent(p []byte, id uint32) (int64, int64, bool, error) {
 			_, okX := r(idxSize)
 			o, okO := r(offSize)
 			l, okN := r(lenSize)
-			if !(okX && okO && okN) {
+			if !okX || !okO || !okN {
 				return 0, 0, false, errors.New("heif: short iloc")
 			}
 			if e == 0 {
